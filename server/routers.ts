@@ -8,6 +8,7 @@ import { storagePut } from "./storage";
 import * as db from "./db";
 import { ensureBuiltInSources, runSourceCollection } from "./opportunityEngine";
 import { inferSourceType, publicSourceUrlError } from "./sourceUtils";
+import { extractDocumentTextSafely } from "./documentText";
 import {
   applicationStages,
   documentTypes,
@@ -29,6 +30,7 @@ const profileInput = z.object({
   interests: z.array(z.string().max(120)).max(30).optional(),
   transitionInterests: z.array(z.string().max(120)).max(20).optional(),
   preferredOpportunityTypes: z.array(z.enum(opportunityTypes)).max(5).optional(),
+  inboxCheckFrequency: z.enum(["daily", "weekly", "off"]).optional(),
   onboardingCompleted: z.boolean().optional(),
   suitabilityWeight: z.number().int().min(0).max(100).optional(),
   urgencyWeight: z.number().int().min(0).max(100).optional(),
@@ -60,7 +62,9 @@ export const appRouter = router({
     me: protectedProcedure.query(({ ctx }) => db.getProfile(ctx.user.id)),
     save: protectedProcedure.input(profileInput).mutation(async ({ ctx, input }) => {
       assertWeightTotal(input);
-      return db.saveProfile(ctx.user.id, input);
+      const profile = await db.saveProfile(ctx.user.id, input);
+      if (input.inboxCheckFrequency) await db.syncInboxCheckReminder(ctx.user.id, input.inboxCheckFrequency);
+      return profile;
     }),
     parseCv: protectedProcedure
       .input(z.object({ cvText: z.string().min(80).max(60_000) }))
@@ -181,7 +185,7 @@ export const appRouter = router({
   reminders: router({
     list: protectedProcedure.query(({ ctx }) => db.listReminders(ctx.user.id)),
     create: protectedProcedure
-      .input(z.object({ applicationId: z.number().int().positive().nullable().optional(), type: z.enum(["deadline", "follow_up", "preparation"]), title: z.string().min(2).max(300), dueAt: z.date() }))
+      .input(z.object({ applicationId: z.number().int().positive().nullable().optional(), type: z.enum(["deadline", "follow_up", "preparation", "inbox_check"]), title: z.string().min(2).max(300), dueAt: z.date() }))
       .mutation(({ ctx, input }) => db.createReminder(ctx.user.id, { ...input, applicationId: input.applicationId ?? null })),
     complete: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ ctx, input }) => db.completeReminder(ctx.user.id, input.id)),
   }),
@@ -220,7 +224,7 @@ export const appRouter = router({
         if (body.byteLength > 7_500_000) throw new TRPCError({ code: "PAYLOAD_TOO_LARGE", message: "Documents must be 7.5 MB or smaller." });
         const safeName = input.filename.replace(/[^a-zA-Z0-9._-]/g, "-");
         const { key, url } = await storagePut(`${ctx.user.id}/vault/${Date.now()}-${safeName}`, body, input.mimeType);
-        return db.addDocument(ctx.user.id, {
+        const document = await db.addDocument(ctx.user.id, {
           fileKey: key,
           fileUrl: url,
           filename: input.filename,
@@ -229,6 +233,11 @@ export const appRouter = router({
           tags: input.tags ?? [],
           expiresAt: input.expiresAt ?? null,
         });
+        const extraction = input.type === "CV"
+          ? await extractDocumentTextSafely(body, input.mimeType, input.filename)
+          : { text: null, warning: null };
+        if (extraction.text) await db.saveProfile(ctx.user.id, { cvText: extraction.text });
+        return { document, extractedText: extraction.text, extractionWarning: extraction.warning };
       }),
   }),
   drafts: router({

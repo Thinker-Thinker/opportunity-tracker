@@ -1,0 +1,2 @@
+ALTER TABLE `reminders` MODIFY COLUMN `type` enum('deadline','follow_up','preparation','inbox_check') NOT NULL DEFAULT 'follow_up';--> statement-breakpoint
+ALTER TABLE `profiles` ADD `inboxCheckFrequency` enum('daily','weekly','off') DEFAULT 'weekly' NOT NULL;

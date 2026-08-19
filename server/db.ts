@@ -245,6 +245,37 @@ export async function createReminder(userId: number, values: Omit<typeof reminde
 export async function completeReminder(userId: number, id: number) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
+  const current = (await db.select().from(reminders).where(and(eq(reminders.id, id), eq(reminders.userId, userId))).limit(1))[0];
+  if (!current) return undefined;
   await db.update(reminders).set({ status: "done", completedAt: new Date(), updatedAt: new Date() }).where(and(eq(reminders.id, id), eq(reminders.userId, userId)));
+  if (current.type === "inbox_check") {
+    const profile = await getProfile(userId);
+    if (profile?.inboxCheckFrequency && profile.inboxCheckFrequency !== "off") await syncInboxCheckReminder(userId, profile.inboxCheckFrequency);
+  }
   return (await db.select().from(reminders).where(and(eq(reminders.id, id), eq(reminders.userId, userId))).limit(1))[0];
+}
+
+function nextInboxCheckAt(frequency: "daily" | "weekly") {
+  const dueAt = new Date();
+  dueAt.setHours(9, 0, 0, 0);
+  if (frequency === "daily") dueAt.setDate(dueAt.getDate() + 1);
+  else dueAt.setDate(dueAt.getDate() + 7);
+  return dueAt;
+}
+
+export async function syncInboxCheckReminder(userId: number, frequency: "daily" | "weekly" | "off") {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const existing = (await db.select().from(reminders).where(and(eq(reminders.userId, userId), eq(reminders.type, "inbox_check"), eq(reminders.status, "active"))).limit(1))[0];
+  if (frequency === "off") {
+    if (existing) await db.update(reminders).set({ status: "done", completedAt: new Date(), updatedAt: new Date() }).where(eq(reminders.id, existing.id));
+    return undefined;
+  }
+  const dueAt = nextInboxCheckAt(frequency);
+  const title = frequency === "daily" ? "Check your inbox for application updates" : "Weekly inbox check: collect application updates";
+  if (existing) {
+    await db.update(reminders).set({ title, dueAt, updatedAt: new Date() }).where(eq(reminders.id, existing.id));
+    return (await db.select().from(reminders).where(eq(reminders.id, existing.id)).limit(1))[0];
+  }
+  return createReminder(userId, { applicationId: null, type: "inbox_check", title, dueAt });
 }

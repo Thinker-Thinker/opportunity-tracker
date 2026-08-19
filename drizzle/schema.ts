@@ -41,6 +41,7 @@ export const draftTypes = [
   "statements of purpose",
   "inquiry emails",
 ] as const;
+export const inboxCheckFrequencies = ["daily", "weekly", "off"] as const;
 
 export const profiles = mysqlTable(
   "profiles",
@@ -58,6 +59,7 @@ export const profiles = mysqlTable(
     interests: json("interests").$type<string[]>(),
     transitionInterests: json("transitionInterests").$type<string[]>(),
     preferredOpportunityTypes: json("preferredOpportunityTypes").$type<(typeof opportunityTypes)[number][]>(),
+    inboxCheckFrequency: mysqlEnum("inboxCheckFrequency", inboxCheckFrequencies).notNull().default("weekly"),
     onboardingCompleted: boolean("onboardingCompleted").notNull().default(false),
     suitabilityWeight: int("suitabilityWeight").notNull().default(50),
     urgencyWeight: int("urgencyWeight").notNull().default(30),
@@ -174,7 +176,7 @@ export const reminders = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     userId: int("userId").notNull(),
     applicationId: int("applicationId"),
-    type: mysqlEnum("type", ["deadline", "follow_up", "preparation"]).notNull().default("follow_up"),
+    type: mysqlEnum("type", ["deadline", "follow_up", "preparation", "inbox_check"]).notNull().default("follow_up"),
     title: varchar("title", { length: 300 }).notNull(),
     dueAt: timestamp("dueAt").notNull(),
     status: mysqlEnum("status", ["active", "done"]).notNull().default("active"),

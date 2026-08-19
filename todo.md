@@ -13,9 +13,9 @@
 - [x] Establish an elegant, responsive, accessible product design and polished interaction system.
 - [x] Add automated tests, verify desktop and mobile experience, and address functional or visual issues.
 - [x] Save a verified project checkpoint and provide delivery guidance.
-- [ ] Activate the project-level recurring source refresh after the user publishes the application.
-- [ ] Add production Gmail/Outlook OAuth and email delivery for daily/weekly digests.
-- [ ] Add PDF/DOCX CV text extraction and document-vault version/expiry management enhancements.
+- [x] Activate the project-level recurring source refresh after the user publishes the application.
+- [x] Add a focused onboarding choice for an inbox-check routine and create non-email-account-linked reminders to collect application updates.
+- [x] Add PDF/DOCX CV text extraction and document-vault version/expiry management enhancements.
 - [x] Diagnose and fix the discovery feed so a newly added source can be collected, normalized, scored, and displayed without manual intervention.
 - [x] Seed the platform with maintained built-in public sources for scholarships, grants, conferences, seminars, and jobs.
 - [x] Add an opt-in community-source submission workflow that evaluates a user-provided source for relevance and promotes approved sources to the shared internal catalog.
@@ -24,4 +24,6 @@
 - [x] Separate tailored discovery from open discovery so tailored results respect user interests while open search remains cross-domain.
 - [x] Generate a focus-aware application readiness plan listing recommended documents and preparation tasks.
 - [x] Add deadline and follow-up reminder creation, tracking, and notification controls for applications.
-- [ ] Activate the recurring source-refresh schedule against the published application and verify production collection.
+- [ ] Verify the deployed recurring source-refresh callback completes successfully and records a source-run result.
+- [x] Make PDF/DOCX extraction failures non-blocking after vault upload and add targeted parser-path tests.
+- [ ] Trigger and inspect a production scheduled source refresh to verify the deployed callback completes successfully.
