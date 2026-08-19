@@ -109,6 +109,7 @@ export const opportunities = mysqlTable(
     organization: varchar("organization", { length: 320 }),
     location: varchar("location", { length: 320 }),
     url: text("url").notNull(),
+    applicationUrl: text("applicationUrl"),
     description: text("description"),
     eligibility: text("eligibility"),
     requirements: json("requirements").$type<string[]>(),

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, like, lte, or } from "drizzle-orm";
+import { and, asc, eq, gte, like, lte, or } from "drizzle-orm";
 import { invokeLLM } from "./_core/llm";
 import { getDb } from "./db";
 import { applications, documents, matchScores, notifications, opportunities, profiles, sources } from "../drizzle/schema";
@@ -11,6 +11,7 @@ type OpportunityRow = typeof opportunities.$inferSelect;
 type CollectedOpportunity = {
   title: string;
   url: string;
+  applicationUrl?: string | null;
   description?: string | null;
   organization?: string | null;
   location?: string | null;
@@ -20,17 +21,33 @@ type CollectedOpportunity = {
   requirements?: string[];
 };
 
-const BUILT_IN_SOURCES: Array<Pick<SourceRow, "name" | "url" | "type" | "category">> = [
+export const BUILT_IN_SOURCES: Array<Pick<SourceRow, "name" | "url" | "type" | "category">> = [
   { name: "Remote OK", url: "https://remoteok.com/api", type: "api", category: "job" },
   { name: "Conference Board — Conferences", url: "https://www.conference-board.org/rss/rss.cfm?type=conferences", type: "rss", category: "conference" },
   { name: "Simpler Grants.gov", url: "https://simpler.grants.gov/search", type: "web", category: "grant" },
   { name: "ScholarshipPortal", url: "https://www.scholarshipportal.com/", type: "web", category: "scholarship" },
+  { name: "Scholarship Region", url: "https://www.scholarshipregion.com/feed/", type: "rss", category: "scholarship" },
+  { name: "Scholarship America", url: "https://scholarshipamerica.org/students/browse-scholarships/", type: "web", category: "scholarship" },
+  { name: "Opportunity Desk — Scholarships & Fellowships", url: "https://opportunitydesk.org/category/fellowships-and-scholarships/", type: "web", category: "scholarship" },
+  { name: "International Conference Alerts", url: "https://internationalconferencealerts.com/", type: "web", category: "conference" },
+  { name: "Conference Alerts — India", url: "https://conferencealerts.com/country-listing?country=India", type: "web", category: "conference" },
+  { name: "CFP List", url: "https://www.cfplist.com/", type: "web", category: "conference" },
 ];
 
-const MAX_ITEMS_PER_SOURCE = 25;
+const MAX_ITEMS_PER_SOURCE = 8;
+const MAX_SOURCES_PER_REFRESH = 4;
 
 function cleanText(value: string | null | undefined) {
-  return (value ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const withoutTags = (value ?? "").replace(/<[^>]+>/g, " ");
+  return withoutTags
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number.parseInt(code, 10)))
+    .replace(/&(amp|quot|apos|lt|gt);/gi, (_, entity: string) => {
+      const entities: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
+      return entities[entity.toLowerCase()] ?? "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function readTag(block: string, tag: string) {
@@ -67,6 +84,15 @@ function parseRss(xml: string): CollectedOpportunity[] {
   }).filter(item => item.title && item.url);
 }
 
+export function parseScholarshipRegionFeed(xml: string): CollectedOpportunity[] {
+  return parseRss(xml).filter((item) => {
+    const title = item.title.toLowerCase();
+    const context = `${title} ${item.description ?? ""}`.toLowerCase();
+    if (/\bguide\b|\bvisa\b|\branking\b|\btips?\b|\bbest universiti/.test(title)) return false;
+    return /scholarship|fellowship|internship|grant|bursary|award|funded|funding|opportunit|student program|training program|exchange program/.test(context);
+  });
+}
+
 function toArray(payload: unknown): Record<string, unknown>[] {
   if (Array.isArray(payload)) return payload.filter((item): item is Record<string, unknown> => !!item && typeof item === "object");
   if (payload && typeof payload === "object") {
@@ -95,20 +121,58 @@ function parseJsonJobs(payload: unknown): CollectedOpportunity[] {
   }).filter(item => item.title && item.url);
 }
 
-function parseWebPage(html: string, baseUrl: string): CollectedOpportunity[] {
+export function parseWebPage(html: string, baseUrl: string): CollectedOpportunity[] {
   const anchors = Array.from(html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi));
+  const bookmarked = anchors.filter(match => /\brel=["'][^"']*\bbookmark\b[^"']*["']/i.test(match[0]));
+  const candidateAnchors = bookmarked.length ? bookmarked : anchors;
   const seen = new Set<string>();
+  const canonicalBaseUrl = new URL(baseUrl).toString();
   const host = new URL(baseUrl).hostname.replace(/^www\./, "");
-  return anchors.flatMap((match) => {
+  return candidateAnchors.flatMap((match) => {
     const title = cleanText(match[2]);
     const href = match[1]?.trim();
-    if (!href || !title || title.length < 4 || !/scholarship|grant|fund|job|career|internship|fellowship|conference|seminar|workshop|webinar|opportunit|apply/i.test(`${title} ${href}`)) return [];
+    if (!href || !title || title.length < 4 || /^(learn more|read more|view details)$/i.test(title) || !/scholarship|grant|fund|job|career|internship|fellowship|conference|seminar|workshop|webinar|opportunit|apply|cfp|call for papers/i.test(`${title} ${href}`)) return [];
     let url: string;
     try { url = new URL(href, baseUrl).toString(); } catch { return []; }
+    if (url === canonicalBaseUrl) return [];
     if (!/^https?:/.test(url) || seen.has(url)) return [];
     seen.add(url);
     return [{ title: title.slice(0, 500), url, description: `Discovered on ${host}.`, organization: host }];
   }).slice(0, MAX_ITEMS_PER_SOURCE);
+}
+
+export function parseScholarshipAmerica(html: string, baseUrl: string): CollectedOpportunity[] {
+  const anchors = Array.from(html.matchAll(/<a\b(?=[^>]*\bclass=["'][^"']*mgpb-listing-item__heading[^"']*["'])(?=[^>]*\bhref=["']([^"']*\/scholarship\/[^"']*)["'])[^>]*>([\s\S]*?)<\/a>/gi));
+  const seen = new Set<string>();
+  return anchors.flatMap((match) => {
+    const title = cleanText(match[2]);
+    let url: string;
+    try { url = new URL(match[1], baseUrl).toString(); } catch { return []; }
+    if (!title || title.length < 4 || seen.has(url)) return [];
+    seen.add(url);
+    return [{ title: title.slice(0, 500), url, applicationUrl: url, description: "Published by Scholarship America.", organization: "Scholarship America" }];
+  }).slice(0, MAX_ITEMS_PER_SOURCE);
+}
+
+export function parseOpportunityDesk(html: string, baseUrl: string): CollectedOpportunity[] {
+  const anchors = Array.from(html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi));
+  const seen = new Set<string>();
+  return anchors.flatMap((match) => {
+    const title = cleanText(match[2]);
+    let url: string;
+    try { url = new URL(match[1], baseUrl).toString(); } catch { return []; }
+    const pathname = new URL(url).pathname;
+    if (!/^\/\d{4}\/\d{2}\/\d{2}\/.+\/$/.test(pathname) || !title || title.length < 8 || seen.has(url)) return [];
+    seen.add(url);
+    return [{ title: title.slice(0, 500), url, description: "Discovered on Opportunity Desk.", organization: "Opportunity Desk" }];
+  }).slice(0, MAX_ITEMS_PER_SOURCE);
+}
+
+function parseSourcePage(source: SourceRow, html: string): CollectedOpportunity[] {
+  const host = new URL(source.url).hostname.toLowerCase();
+  if (host.endsWith("scholarshipamerica.org")) return parseScholarshipAmerica(html, source.url);
+  if (host.endsWith("opportunitydesk.org")) return parseOpportunityDesk(html, source.url);
+  return parseWebPage(html, source.url);
 }
 
 async function collectFromSource(source: SourceRow) {
@@ -119,8 +183,10 @@ async function collectFromSource(source: SourceRow) {
     if (!response.ok) throw new Error(`Source returned ${response.status}`);
     const contentType = response.headers.get("content-type") ?? "";
     const body = await response.text();
+    const sourceUrl = new URL(source.url);
+    if (sourceUrl.hostname.endsWith("scholarshipregion.com") && sourceUrl.pathname.startsWith("/feed")) return parseScholarshipRegionFeed(body);
     if (source.type === "rss" || contentType.includes("xml") || body.trim().startsWith("<?xml") || body.trim().startsWith("<rss")) return parseRss(body);
-    if (source.type === "web" || source.type === "manual" || contentType.includes("text/html")) return parseWebPage(body, source.url);
+    if (source.type === "web" || source.type === "manual" || contentType.includes("text/html")) return parseSourcePage(source, body);
     return parseJsonJobs(JSON.parse(body));
   } finally { clearTimeout(timeout); }
 }
@@ -137,7 +203,7 @@ export async function ensureBuiltInSources() {
   if (!db) return 0;
   let created = 0;
   for (const source of BUILT_IN_SOURCES) {
-    const existing = await db.select({ id: sources.id }).from(sources).where(eq(sources.url, source.url)).limit(1);
+    const existing = await db.select({ id: sources.id }).from(sources).where(and(eq(sources.url, source.url), eq(sources.isBuiltIn, true))).limit(1);
     if (!existing.length) {
       await db.insert(sources).values({ ...source, userId: null, isPublic: true, isBuiltIn: true, shareRequested: false, reviewStatus: "approved", status: "active" });
       created += 1;
@@ -214,7 +280,7 @@ async function upsertOpportunity(source: SourceRow, item: CollectedOpportunity) 
   if (!db) throw new Error("Database unavailable");
   const canonicalKey = createHash("sha256").update(`${source.id}|${item.url}|${item.title.toLowerCase()}`).digest("hex");
   const ownerId = source.isBuiltIn || source.reviewStatus === "approved" ? null : source.userId;
-  const values = { sourceId: source.id, ownerId, canonicalKey, title: item.title.slice(0, 500), type: guessType(source, item), organization: item.organization?.slice(0, 320) ?? null, location: item.location?.slice(0, 320) ?? null, url: item.url, description: item.description ?? null, requirements: item.requirements ?? [], deadlineAt: item.deadlineAt ?? null, eventAt: item.eventAt ?? null, postedAt: item.postedAt ?? null, fetchedAt: new Date(), lastSeenAt: new Date(), status: "active" as const };
+  const values = { sourceId: source.id, ownerId, canonicalKey, title: item.title.slice(0, 500), type: guessType(source, item), organization: item.organization?.slice(0, 320) ?? null, location: item.location?.slice(0, 320) ?? null, url: item.url, applicationUrl: item.applicationUrl ?? null, description: item.description ?? null, requirements: item.requirements ?? [], deadlineAt: item.deadlineAt ?? null, eventAt: item.eventAt ?? null, postedAt: item.postedAt ?? null, fetchedAt: new Date(), lastSeenAt: new Date(), status: "active" as const };
   await db.insert(opportunities).values(values).onDuplicateKeyUpdate({ set: { ...values, updatedAt: new Date() } });
   return (await db.select().from(opportunities).where(eq(opportunities.canonicalKey, canonicalKey)).limit(1))[0];
 }
@@ -269,7 +335,7 @@ export async function runSourceCollection(sourceId?: number) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   if (!sourceId) await ensureBuiltInSources();
-  const activeSources = await db.select().from(sources).where(sourceId ? eq(sources.id, sourceId) : or(eq(sources.status, "active"), eq(sources.status, "error"))).orderBy(desc(sources.updatedAt)).limit(sourceId ? 1 : 20);
+  const activeSources = await db.select().from(sources).where(sourceId ? eq(sources.id, sourceId) : or(eq(sources.status, "active"), eq(sources.status, "error"))).orderBy(asc(sources.lastRunAt), asc(sources.updatedAt)).limit(sourceId ? 1 : MAX_SOURCES_PER_REFRESH);
   const summary = { sources: activeSources.length, opportunities: 0, scores: 0, deadlineAlerts: 0, errors: [] as string[] };
   for (const source of activeSources) {
     try {

@@ -1,0 +1,1 @@
+ALTER TABLE `opportunities` ADD `applicationUrl` text;

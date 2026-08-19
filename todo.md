@@ -35,3 +35,6 @@
 - [x] Add persistent discovery exclusions for unwanted keywords, sources, and opportunity types, and apply them to tailored discovery.
 - [x] Add explicit opportunity-detail indicators and clearer relevance controls in the discovery interface.
 - [x] Add reusable preparation checklist templates that can be applied to individual applications.
+- [x] Assess Scholarship Region, International Conference Alerts, and additional reliable public opportunity sources for crawl compatibility and content relevance.
+- [x] Add source-specific collection and canonical-link indexing so indexed records lead users to original opportunity or application pages.
+- [x] Seed and verify the expanded scholarship and conference source network in the discovery feed.
