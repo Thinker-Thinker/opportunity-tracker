@@ -1,17 +1,18 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import {
+  boolean,
+  index,
+  int,
+  json,
+  mysqlEnum,
+  mysqlTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  varchar,
+} from "drizzle-orm/mysql-core";
 
-/**
- * Core user table backing auth flow.
- * Extend this file with additional tables as your product grows.
- * Columns use camelCase to match both database fields and generated types.
- */
 export const users = mysqlTable("users", {
-  /**
-   * Surrogate primary key. Auto-incremented numeric value managed by the database.
-   * Use this for relations between tables.
-   */
   id: int("id").autoincrement().primaryKey(),
-  /** Manus OAuth identifier (openId) returned from the OAuth callback. Unique per user. */
   openId: varchar("openId", { length: 64 }).notNull().unique(),
   name: text("name"),
   email: varchar("email", { length: 320 }),
@@ -22,7 +23,207 @@ export const users = mysqlTable("users", {
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
 });
 
+export const opportunityTypes = ["scholarship", "grant", "seminar", "conference", "job"] as const;
+export const sourceTypes = ["rss", "api", "ats", "manual"] as const;
+export const applicationStages = [
+  "new",
+  "shortlisted",
+  "preparing",
+  "applied",
+  "under_review",
+  "won",
+  "rejected",
+] as const;
+export const documentTypes = ["CV", "transcript", "certificate", "essay"] as const;
+export const draftTypes = [
+  "cover letters",
+  "motivation letters",
+  "statements of purpose",
+  "inquiry emails",
+] as const;
+
+export const profiles = mysqlTable(
+  "profiles",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    cvText: text("cvText"),
+    skills: json("skills").$type<string[]>(),
+    domains: json("domains").$type<string[]>(),
+    careerStage: varchar("careerStage", { length: 120 }),
+    languages: json("languages").$type<string[]>(),
+    locations: json("locations").$type<string[]>(),
+    educationLevel: varchar("educationLevel", { length: 120 }),
+    voiceNotes: text("voiceNotes"),
+    suitabilityWeight: int("suitabilityWeight").notNull().default(50),
+    urgencyWeight: int("urgencyWeight").notNull().default(30),
+    efficiencyWeight: int("efficiencyWeight").notNull().default(20),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [uniqueIndex("profiles_user_unique").on(table.userId)]
+);
+
+export const sources = mysqlTable(
+  "sources",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId"),
+    name: varchar("name", { length: 255 }).notNull(),
+    url: text("url").notNull(),
+    type: mysqlEnum("type", sourceTypes).notNull(),
+    category: mysqlEnum("category", opportunityTypes),
+    isPublic: boolean("isPublic").notNull().default(false),
+    status: mysqlEnum("status", ["active", "paused", "error"]).notNull().default("active"),
+    lastRunAt: timestamp("lastRunAt"),
+    lastError: text("lastError"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [index("sources_user_index").on(table.userId), index("sources_status_index").on(table.status)]
+);
+
+export const opportunities = mysqlTable(
+  "opportunities",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    sourceId: int("sourceId"),
+    canonicalKey: varchar("canonicalKey", { length: 320 }).notNull().unique(),
+    title: varchar("title", { length: 500 }).notNull(),
+    type: mysqlEnum("type", opportunityTypes).notNull(),
+    organization: varchar("organization", { length: 320 }),
+    location: varchar("location", { length: 320 }),
+    url: text("url").notNull(),
+    description: text("description"),
+    eligibility: text("eligibility"),
+    requirements: json("requirements").$type<string[]>(),
+    awardValue: varchar("awardValue", { length: 160 }),
+    deadlineAt: timestamp("deadlineAt"),
+    eventAt: timestamp("eventAt"),
+    postedAt: timestamp("postedAt"),
+    fetchedAt: timestamp("fetchedAt").defaultNow().notNull(),
+    firstSeenAt: timestamp("firstSeenAt").defaultNow().notNull(),
+    lastSeenAt: timestamp("lastSeenAt").defaultNow().notNull(),
+    status: mysqlEnum("status", ["active", "expired", "archived"]).notNull().default("active"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    index("opportunities_type_index").on(table.type),
+    index("opportunities_deadline_index").on(table.deadlineAt),
+    index("opportunities_source_index").on(table.sourceId),
+  ]
+);
+
+export const matchScores = mysqlTable(
+  "matchScores",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    opportunityId: int("opportunityId").notNull(),
+    overall: int("overall").notNull(),
+    suitability: int("suitability").notNull(),
+    urgency: int("urgency").notNull(),
+    efficiency: int("efficiency").notNull(),
+    matchedSignals: json("matchedSignals").$type<string[]>(),
+    missingRequirements: json("missingRequirements").$type<string[]>(),
+    explanation: text("explanation"),
+    feedback: mysqlEnum("feedback", ["up", "down"]),
+    scoredAt: timestamp("scoredAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    uniqueIndex("match_scores_user_opportunity_unique").on(table.userId, table.opportunityId),
+    index("match_scores_user_overall_index").on(table.userId, table.overall),
+  ]
+);
+
+export const applications = mysqlTable(
+  "applications",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    opportunityId: int("opportunityId").notNull(),
+    stage: mysqlEnum("stage", applicationStages).notNull().default("new"),
+    deadlineAt: timestamp("deadlineAt"),
+    requiredDocuments: json("requiredDocuments").$type<string[]>(),
+    notes: text("notes"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    uniqueIndex("applications_user_opportunity_unique").on(table.userId, table.opportunityId),
+    index("applications_user_stage_index").on(table.userId, table.stage),
+  ]
+);
+
+export const documents = mysqlTable(
+  "documents",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    fileKey: varchar("fileKey", { length: 500 }).notNull(),
+    fileUrl: text("fileUrl").notNull(),
+    filename: varchar("filename", { length: 500 }).notNull(),
+    mimeType: varchar("mimeType", { length: 180 }).notNull(),
+    type: mysqlEnum("type", documentTypes).notNull(),
+    version: int("version").notNull().default(1),
+    tags: json("tags").$type<string[]>(),
+    expiresAt: timestamp("expiresAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [index("documents_user_type_index").on(table.userId, table.type)]
+);
+
+export const letterDrafts = mysqlTable(
+  "letterDrafts",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    opportunityId: int("opportunityId"),
+    applicationId: int("applicationId"),
+    type: mysqlEnum("type", draftTypes).notNull(),
+    title: varchar("title", { length: 300 }).notNull(),
+    content: text("content").notNull(),
+    version: int("version").notNull().default(1),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [index("letter_drafts_user_index").on(table.userId)]
+);
+
+export const notifications = mysqlTable(
+  "notifications",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    type: mysqlEnum("type", ["deadline", "match", "digest", "system"]).notNull(),
+    title: varchar("title", { length: 300 }).notNull(),
+    body: text("body").notNull(),
+    readAt: timestamp("readAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [index("notifications_user_read_index").on(table.userId, table.readAt)]
+);
+
+export const digestPreferences = mysqlTable(
+  "digestPreferences",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    frequency: mysqlEnum("frequency", ["daily", "weekly", "off"]).notNull().default("weekly"),
+    minimumScore: int("minimumScore").notNull().default(70),
+    scheduleCronTaskUid: varchar("scheduleCronTaskUid", { length: 65 }),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [uniqueIndex("digest_preferences_user_unique").on(table.userId)]
+);
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
-
-// TODO: Add your tables here
+export type OpportunityType = (typeof opportunityTypes)[number];
+export type ApplicationStage = (typeof applicationStages)[number];
+export type DocumentType = (typeof documentTypes)[number];
+export type DraftType = (typeof draftTypes)[number];

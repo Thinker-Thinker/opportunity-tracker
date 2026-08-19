@@ -1,33 +1,17 @@
-import { useAuth } from "@/_core/hooks/useAuth";
 import { Button } from "@/components/ui/button";
-import { Loader2 } from "lucide-react";
-import { Streamdown } from 'streamdown';
+import { Skeleton } from "@/components/ui/skeleton";
+import { PageHeading, KindBadge, formatDate } from "@/components/WorkspacePrimitives";
+import { trpc } from "@/lib/trpc";
+import { ArrowRight, BellRing, BriefcaseBusiness, Compass, Files, Sparkles } from "lucide-react";
+import { useLocation } from "wouter";
 
-/**
- * All content in this page are only for example, replace with your own feature implementation
- * When building pages, remember your instructions in Frontend Workflow, Frontend Best Practices, Design Guide and Common Pitfalls
- */
 export default function Home() {
-  // The useAuth hook provides authentication state.
-  // To implement login/logout, call logout(), or start login from an event
-  // handler: onClick={() => startLogin()} (imported from "@/const"). Never call
-  // startLogin() during render (no href={startLogin()}) — it mints a one-time
-  // nonce cookie and must run only at the moment of navigation.
-  let { user, loading, error, isAuthenticated, logout } = useAuth();
-
-  // If theme is switchable in App.tsx, we can implement theme toggling like this:
-  // const { theme, toggleTheme } = useTheme();
-
-  return (
-    <div className="min-h-screen flex flex-col">
-      <main>
-        {/* Example: lucide-react for icons */}
-        <Loader2 className="animate-spin" />
-        Example Page
-        {/* Example: Streamdown for markdown rendering */}
-        <Streamdown>Any **markdown** content</Streamdown>
-        <Button variant="default">Example Button</Button>
-      </main>
-    </div>
-  );
+  const [, setLocation] = useLocation();
+  const profile = trpc.profile.me.useQuery();
+  const opportunities = trpc.opportunities.list.useQuery();
+  const applications = trpc.applications.list.useQuery();
+  const notifications = trpc.notifications.list.useQuery();
+  const topMatches = opportunities.data?.filter(item => item.match?.overall).slice(0, 3) ?? [];
+  const stats = [{ label: "Top matches", value: topMatches.length, icon: Sparkles, tone: "bg-primary/10 text-primary" }, { label: "Active applications", value: applications.data?.length ?? 0, icon: BriefcaseBusiness, tone: "bg-[#edf5ed] text-[#38634b]" }, { label: "Documents in vault", value: profile.data?.cvText ? "CV ready" : "—", icon: Files, tone: "bg-[#fff1d9] text-[#9b6418]" }];
+  return <div className="container"><PageHeading eyebrow="Your opportunity intelligence" title="A clearer path forward." description={profile.data ? "Your workspace is ready to surface the work that is worth your attention." : "Start with your profile. It becomes the lens for every opportunity, document, and draft."} action={<Button onClick={() => setLocation(profile.data ? "/opportunities" : "/profile")}><Compass className="mr-2 h-4 w-4" />{profile.data ? "Explore opportunities" : "Build your profile"}</Button>} /><section className="grid gap-4 md:grid-cols-3">{stats.map(stat => <article className="soft-card p-5" key={stat.label}><div className={`grid h-9 w-9 place-items-center rounded-xl ${stat.tone}`}><stat.icon className="h-4 w-4" /></div><p className="mt-5 text-3xl font-semibold tracking-tight">{stat.value}</p><p className="mt-1 text-sm text-muted-foreground">{stat.label}</p></article>)}</section><section className="mt-7 grid gap-7 xl:grid-cols-[1.4fr_0.75fr]"><div className="soft-card overflow-hidden"><div className="flex items-center justify-between border-b border-border/70 p-5"><div><p className="eyebrow">For your attention</p><h2 className="editorial-title mt-1 text-2xl">Top-scored opportunities</h2></div><button onClick={() => setLocation("/opportunities")} className="flex items-center gap-1 text-xs font-bold text-primary hover:underline">See all <ArrowRight className="h-3.5 w-3.5" /></button></div><div className="divide-y divide-border/60">{opportunities.isLoading ? <div className="space-y-4 p-5"><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : topMatches.length ? topMatches.map(item => <div className="flex items-center gap-4 p-5" key={item.opportunity.id}><div className="grid h-11 w-11 place-items-center rounded-2xl bg-primary/8 text-sm font-bold text-primary">{item.match?.overall}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><KindBadge type={item.opportunity.type} /><span className="text-xs text-muted-foreground">{item.opportunity.organization || "Independent opportunity"}</span></div><p className="mt-1 truncate text-sm font-semibold">{item.opportunity.title}</p></div><p className="hidden text-right text-xs text-muted-foreground sm:block">Deadline<br /><span className="font-medium text-foreground">{formatDate(item.opportunity.deadlineAt)}</span></p></div>) : <div className="p-8 text-center"><p className="text-sm font-semibold">Your personalized feed will appear here.</p><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Add your profile and a source, then new opportunities can be evaluated against what matters to you.</p><Button size="sm" variant="outline" className="mt-4" onClick={() => setLocation("/profile")}>Set up profile & sources</Button></div>}</div></div><aside className="soft-card relative overflow-hidden p-6"><div className="absolute -right-12 -top-12 h-40 w-40 rounded-full bg-primary/10 blur-2xl" /><p className="eyebrow relative">How Atlas works</p><h2 className="editorial-title relative mt-2 text-3xl">Relevant, not merely recent.</h2><p className="relative mt-3 text-sm leading-6 text-muted-foreground">Every opportunity is ranked across Suitability, Urgency, and Efficiency—so you can choose where to put your energy.</p><div className="relative mt-6 space-y-3">{["Tell us your direction", "Connect trusted sources", "Keep key documents ready"].map((step, index) => <div className="flex items-center gap-3" key={step}><span className="grid h-6 w-6 place-items-center rounded-full bg-primary text-[0.65rem] font-bold text-primary-foreground">0{index + 1}</span><span className="text-sm font-medium">{step}</span></div>)}</div><Button variant="secondary" className="relative mt-7" onClick={() => setLocation("/profile")}>Begin setup <ArrowRight className="ml-2 h-4 w-4" /></Button></aside></section><section className="mt-7 soft-card p-5"><div className="flex items-center gap-2"><BellRing className="h-4 w-4 text-primary" /><div><p className="eyebrow">Notification center</p><h2 className="editorial-title mt-1 text-xl">Recent intelligence</h2></div></div><div className="mt-4 divide-y divide-border/60">{notifications.data?.length ? notifications.data.map(notification => <div className="flex gap-3 py-3" key={notification.id}><span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" /><div><p className="text-sm font-semibold">{notification.title}</p><p className="mt-1 text-sm leading-5 text-muted-foreground">{notification.body}</p></div></div>) : <p className="py-3 text-sm leading-6 text-muted-foreground">When a new opportunity clears your match threshold, or an application deadline needs attention, the update will appear here.</p>}</div></section></div>;
 }

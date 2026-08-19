@@ -1,0 +1,244 @@
+import { createHash } from "node:crypto";
+import { and, desc, eq, gte, like, lte } from "drizzle-orm";
+import { invokeLLM } from "./_core/llm";
+import { getDb } from "./db";
+import { applications, documents, matchScores, notifications, opportunities, profiles, sources } from "../drizzle/schema";
+
+type SourceRow = typeof sources.$inferSelect;
+type ProfileRow = typeof profiles.$inferSelect;
+type OpportunityRow = typeof opportunities.$inferSelect;
+
+type CollectedOpportunity = {
+  title: string;
+  url: string;
+  description?: string | null;
+  organization?: string | null;
+  location?: string | null;
+  deadlineAt?: Date | null;
+  eventAt?: Date | null;
+  postedAt?: Date | null;
+  requirements?: string[];
+};
+
+const MAX_ITEMS_PER_SOURCE = 25;
+
+function cleanText(value: string | null | undefined) {
+  return (value ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function readTag(block: string, tag: string) {
+  const match = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i"));
+  return cleanText(match?.[1]?.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1"));
+}
+
+function parseDate(value: string | null | undefined) {
+  const parsed = value ? new Date(value) : null;
+  return parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+}
+
+function guessType(source: SourceRow, item: CollectedOpportunity) {
+  if (source.category) return source.category;
+  const text = `${item.title} ${item.description ?? ""}`.toLowerCase();
+  if (/scholarship|fellowship|bursary/.test(text)) return "scholarship" as const;
+  if (/grant|funding|award/.test(text)) return "grant" as const;
+  if (/conference|symposium|congress/.test(text)) return "conference" as const;
+  if (/seminar|workshop|webinar/.test(text)) return "seminar" as const;
+  return "job" as const;
+}
+
+function parseRss(xml: string): CollectedOpportunity[] {
+  const blocks = xml.match(/<(?:item|entry)(?:\s[^>]*)?>[\s\S]*?<\/(?:item|entry)>/gi) ?? [];
+  return blocks.slice(0, MAX_ITEMS_PER_SOURCE).map(block => {
+    const atomLink = block.match(/<link[^>]+href=["']([^"']+)["'][^>]*>/i)?.[1];
+    const url = atomLink ?? readTag(block, "link") ?? readTag(block, "guid");
+    return {
+      title: readTag(block, "title"),
+      url,
+      description: readTag(block, "description") || readTag(block, "summary") || readTag(block, "content"),
+      postedAt: parseDate(readTag(block, "pubDate") || readTag(block, "updated") || readTag(block, "published")),
+    };
+  }).filter(item => item.title && item.url);
+}
+
+function toArray(payload: unknown): Record<string, unknown>[] {
+  if (Array.isArray(payload)) return payload.filter((item): item is Record<string, unknown> => !!item && typeof item === "object");
+  if (payload && typeof payload === "object") {
+    const object = payload as Record<string, unknown>;
+    for (const key of ["jobs", "data", "results", "jobPostings"]) {
+      if (Array.isArray(object[key])) return object[key] as Record<string, unknown>[];
+    }
+  }
+  return [];
+}
+
+function parseJsonJobs(payload: unknown): CollectedOpportunity[] {
+  return toArray(payload).slice(0, MAX_ITEMS_PER_SOURCE).map(item => {
+    const categories = item.categories as Record<string, unknown> | undefined;
+    const location = typeof item.location === "string" ? item.location : typeof categories?.location === "string" ? categories.location : (item.location as Record<string, unknown> | undefined)?.name as string | undefined;
+    const url = String(item.absolute_url ?? item.hostedUrl ?? item.jobUrl ?? item.url ?? "");
+    return {
+      title: String(item.title ?? item.name ?? ""),
+      url,
+      description: cleanText(String(item.content ?? item.descriptionPlain ?? item.descriptionHtml ?? item.description ?? "")),
+      organization: typeof item.companyName === "string" ? item.companyName : null,
+      location: location ?? null,
+      postedAt: parseDate(String(item.updated_at ?? item.createdAt ?? item.publishedAt ?? "")),
+      requirements: Array.isArray(item.requirements) ? item.requirements.filter((value): value is string => typeof value === "string") : [],
+    };
+  }).filter(item => item.title && item.url);
+}
+
+async function collectFromSource(source: SourceRow) {
+  if (source.type === "manual") return [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch(source.url, { headers: { "user-agent": "OpportunityAtlas/1.0 (+source-monitor)" }, signal: controller.signal });
+    if (!response.ok) throw new Error(`Source returned ${response.status}`);
+    const contentType = response.headers.get("content-type") ?? "";
+    const body = await response.text();
+    if (source.type === "rss" || contentType.includes("xml") || body.trim().startsWith("<")) return parseRss(body);
+    return parseJsonJobs(JSON.parse(body));
+  } finally { clearTimeout(timeout); }
+}
+
+function keywordSet(values: string[]) {
+  return new Set(values.flatMap(value => value.toLowerCase().split(/[^a-z0-9+#.-]+/)).filter(word => word.length > 1));
+}
+
+function fallbackSuitability(profile: ProfileRow, opportunity: OpportunityRow) {
+  const profileTerms = keywordSet([...(profile.skills ?? []), ...(profile.domains ?? []), profile.careerStage ?? "", profile.educationLevel ?? ""]);
+  const opportunityTerms = keywordSet([opportunity.title, opportunity.description ?? "", opportunity.eligibility ?? "", ...(opportunity.requirements ?? [])]);
+  const matched = Array.from(profileTerms).filter(term => opportunityTerms.has(term));
+  return { value: Math.min(94, 35 + matched.length * 10), matched };
+}
+
+export function calculateUrgencyScore(deadlineAt: Date | null, now = Date.now()) {
+  if (!deadlineAt) return 35;
+  const days = Math.ceil((deadlineAt.getTime() - now) / 86_400_000);
+  if (days < 0) return 0;
+  if (days <= 3) return 100;
+  if (days <= 7) return 92;
+  if (days <= 14) return 82;
+  if (days <= 30) return 68;
+  if (days <= 90) return 50;
+  return 32;
+}
+
+export function calculateEfficiencyScore(requirements: string[] | null, documentRows: Pick<typeof documents.$inferSelect, "type" | "filename" | "tags">[]) {
+  if (!requirements?.length) return documentRows.length ? 70 : 50;
+  const vaultTerms = keywordSet(documentRows.flatMap(document => [document.type, document.filename, ...(document.tags ?? [])]));
+  const covered = requirements.filter(requirement => Array.from(keywordSet([requirement])).some(term => vaultTerms.has(term)));
+  return Math.round((covered.length / requirements.length) * 100);
+}
+
+export function calculateCompositeScore(values: { suitability: number; urgency: number; efficiency: number; suitabilityWeight: number; urgencyWeight: number; efficiencyWeight: number }) {
+  return Math.round((values.suitability * values.suitabilityWeight + values.urgency * values.urgencyWeight + values.efficiency * values.efficiencyWeight) / 100);
+}
+
+async function scoreOpportunity(profile: ProfileRow, opportunity: OpportunityRow, documentRows: (typeof documents.$inferSelect)[]) {
+  const fallback = fallbackSuitability(profile, opportunity);
+  let suitability = fallback.value;
+  let matchedSignals = fallback.matched.slice(0, 8);
+  let missingRequirements = (opportunity.requirements ?? []).slice(0, 8);
+  let explanation = "A preliminary score based on the structured profile and the opportunity requirements.";
+  try {
+    const response = await invokeLLM({
+      model: "gpt-5-mini",
+      messages: [
+        { role: "system", content: "Evaluate career fit only from the supplied facts. Do not infer protected characteristics or facts not present. Use conservative, concise explanations." },
+        { role: "user", content: JSON.stringify({ profile: { skills: profile.skills ?? [], domains: profile.domains ?? [], careerStage: profile.careerStage, educationLevel: profile.educationLevel, languages: profile.languages ?? [], locations: profile.locations ?? [] }, opportunity: { title: opportunity.title, type: opportunity.type, description: opportunity.description, eligibility: opportunity.eligibility, requirements: opportunity.requirements ?? [], location: opportunity.location } }) },
+      ],
+      response_format: { type: "json_schema", json_schema: { name: "match_explanation", strict: true, schema: { type: "object", properties: { suitability: { type: "integer", minimum: 0, maximum: 100 }, matchedSignals: { type: "array", items: { type: "string" } }, missingRequirements: { type: "array", items: { type: "string" } }, explanation: { type: "string" } }, required: ["suitability", "matchedSignals", "missingRequirements", "explanation"], additionalProperties: false } } },
+      maxTokens: 700,
+    });
+    const content = response.choices[0]?.message?.content;
+    const parsed = JSON.parse(typeof content === "string" ? content : "{}") as { suitability?: number; matchedSignals?: string[]; missingRequirements?: string[]; explanation?: string };
+    suitability = typeof parsed.suitability === "number" ? parsed.suitability : suitability;
+    matchedSignals = parsed.matchedSignals ?? matchedSignals;
+    missingRequirements = parsed.missingRequirements ?? missingRequirements;
+    explanation = parsed.explanation ?? explanation;
+  } catch (error) { console.warn("[Matching] LLM scoring unavailable; using deterministic fallback", error); }
+  const urgency = calculateUrgencyScore(opportunity.deadlineAt);
+  const efficiency = calculateEfficiencyScore(opportunity.requirements, documentRows);
+  const overall = calculateCompositeScore({ suitability, urgency, efficiency, suitabilityWeight: profile.suitabilityWeight, urgencyWeight: profile.urgencyWeight, efficiencyWeight: profile.efficiencyWeight });
+  return { overall, suitability, urgency, efficiency, matchedSignals, missingRequirements, explanation };
+}
+
+async function upsertOpportunity(source: SourceRow, item: CollectedOpportunity) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const canonicalKey = createHash("sha256").update(`${source.id}|${item.url}|${item.title.toLowerCase()}`).digest("hex");
+  const values = { sourceId: source.id, canonicalKey, title: item.title.slice(0, 500), type: guessType(source, item), organization: item.organization?.slice(0, 320) ?? null, location: item.location?.slice(0, 320) ?? null, url: item.url, description: item.description ?? null, requirements: item.requirements ?? [], deadlineAt: item.deadlineAt ?? null, eventAt: item.eventAt ?? null, postedAt: item.postedAt ?? null, fetchedAt: new Date(), lastSeenAt: new Date(), status: "active" as const };
+  await db.insert(opportunities).values(values).onDuplicateKeyUpdate({ set: { ...values, updatedAt: new Date() } });
+  return (await db.select().from(opportunities).where(eq(opportunities.canonicalKey, canonicalKey)).limit(1))[0];
+}
+
+async function scoreForAllProfiles(opportunity: OpportunityRow) {
+  const db = await getDb();
+  if (!db) return 0;
+  const allProfiles = await db.select().from(profiles).limit(40);
+  let scored = 0;
+  for (const profile of allProfiles) {
+    const vault = await db.select().from(documents).where(eq(documents.userId, profile.userId));
+    const result = await scoreOpportunity(profile, opportunity, vault);
+    const existing = (await db.select({ id: matchScores.id }).from(matchScores).where(and(eq(matchScores.userId, profile.userId), eq(matchScores.opportunityId, opportunity.id))).limit(1))[0];
+    await db.insert(matchScores).values({ userId: profile.userId, opportunityId: opportunity.id, ...result }).onDuplicateKeyUpdate({ set: { ...result, updatedAt: new Date(), scoredAt: new Date() } });
+    if (!existing && result.overall >= 70) {
+      await db.insert(notifications).values({ userId: profile.userId, type: "match", title: `Strong match: ${opportunity.title}`, body: `This ${opportunity.type} scored ${result.overall} across Suitability, Urgency, and Efficiency.` });
+    }
+    scored += 1;
+  }
+  return scored;
+}
+
+async function createDeadlineNotifications() {
+  const db = await getDb();
+  if (!db) return 0;
+  const now = new Date();
+  const cutoff = new Date(now.getTime() + 7 * 86_400_000);
+  const dueSoon = await db
+    .select({ application: applications, opportunity: opportunities })
+    .from(applications)
+    .innerJoin(opportunities, eq(applications.opportunityId, opportunities.id))
+    .where(and(gte(applications.deadlineAt, now), lte(applications.deadlineAt, cutoff)))
+    .limit(100);
+  let created = 0;
+  for (const { application, opportunity } of dueSoon) {
+    const marker = `application:${application.id}`;
+    const existing = await db
+      .select({ id: notifications.id })
+      .from(notifications)
+      .where(and(eq(notifications.userId, application.userId), eq(notifications.type, "deadline"), like(notifications.body, `%${marker}%`)))
+      .limit(1);
+    if (!existing.length) {
+      const days = Math.max(0, Math.ceil((application.deadlineAt!.getTime() - now.getTime()) / 86_400_000));
+      await db.insert(notifications).values({ userId: application.userId, type: "deadline", title: `Deadline approaching: ${opportunity.title}`, body: `${marker} · Your application deadline is in ${days === 0 ? "less than one day" : `${days} day${days === 1 ? "" : "s"}`}.` });
+      created += 1;
+    }
+  }
+  return created;
+}
+
+export async function runSourceCollection(sourceId?: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const activeSources = await db.select().from(sources).where(sourceId ? and(eq(sources.id, sourceId), eq(sources.status, "active")) : eq(sources.status, "active")).orderBy(desc(sources.updatedAt)).limit(sourceId ? 1 : 10);
+  const summary = { sources: activeSources.length, opportunities: 0, scores: 0, deadlineAlerts: 0, errors: [] as string[] };
+  for (const source of activeSources) {
+    try {
+      const collected = await collectFromSource(source);
+      for (const item of collected) {
+        const opportunity = await upsertOpportunity(source, item);
+        if (opportunity) { summary.opportunities += 1; summary.scores += await scoreForAllProfiles(opportunity); }
+      }
+      await db.update(sources).set({ lastRunAt: new Date(), lastError: null, status: "active", updatedAt: new Date() }).where(eq(sources.id, source.id));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown collection error";
+      summary.errors.push(`${source.name}: ${message}`);
+      await db.update(sources).set({ lastRunAt: new Date(), lastError: message.slice(0, 2_000), status: "error", updatedAt: new Date() }).where(eq(sources.id, source.id));
+    }
+  }
+  summary.deadlineAlerts = await createDeadlineNotifications();
+  return summary;
+}
