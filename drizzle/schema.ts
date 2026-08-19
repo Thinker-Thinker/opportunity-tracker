@@ -59,6 +59,9 @@ export const profiles = mysqlTable(
     interests: json("interests").$type<string[]>(),
     transitionInterests: json("transitionInterests").$type<string[]>(),
     preferredOpportunityTypes: json("preferredOpportunityTypes").$type<(typeof opportunityTypes)[number][]>(),
+    excludedKeywords: json("excludedKeywords").$type<string[]>(),
+    excludedSourceIds: json("excludedSourceIds").$type<number[]>(),
+    excludedOpportunityTypes: json("excludedOpportunityTypes").$type<(typeof opportunityTypes)[number][]>(),
     inboxCheckFrequency: mysqlEnum("inboxCheckFrequency", inboxCheckFrequencies).notNull().default("weekly"),
     onboardingCompleted: boolean("onboardingCompleted").notNull().default(false),
     suitabilityWeight: int("suitabilityWeight").notNull().default(50),
@@ -149,6 +152,23 @@ export const matchScores = mysqlTable(
     uniqueIndex("match_scores_user_opportunity_unique").on(table.userId, table.opportunityId),
     index("match_scores_user_overall_index").on(table.userId, table.overall),
   ]
+);
+
+export const savedSearches = mysqlTable(
+  "savedSearches",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    name: varchar("name", { length: 120 }).notNull(),
+    mode: mysqlEnum("mode", ["tailored", "open"]).notNull().default("tailored"),
+    query: varchar("query", { length: 255 }),
+    opportunityType: varchar("opportunityType", { length: 32 }),
+    minimumScore: int("minimumScore").notNull().default(0),
+    deadlineWindowDays: int("deadlineWindowDays"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [index("saved_searches_user_created_index").on(table.userId, table.createdAt)]
 );
 
 export const applications = mysqlTable(

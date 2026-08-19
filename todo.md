@@ -27,3 +27,11 @@
 - [ ] Verify the deployed recurring source-refresh callback completes successfully and records a source-run result.
 - [x] Make PDF/DOCX extraction failures non-blocking after vault upload and add targeted parser-path tests.
 - [ ] Trigger and inspect a production scheduled source refresh to verify the deployed callback completes successfully.
+- [x] Add saved searches and user controls for managing discovery preferences and exclusions.
+- [x] Expand discovery with rich relevance, source-quality, and opportunity-detail indicators.
+- [x] Add a calendar-style deadline view for active applications and follow-ups.
+- [x] Add reusable preparation checklists and follow-up templates to the application workflow.
+- [x] Add concise application status insights that summarize pipeline progress and upcoming action.
+- [x] Add persistent discovery exclusions for unwanted keywords, sources, and opportunity types, and apply them to tailored discovery.
+- [x] Add explicit opportunity-detail indicators and clearer relevance controls in the discovery interface.
+- [x] Add reusable preparation checklist templates that can be applied to individual applications.

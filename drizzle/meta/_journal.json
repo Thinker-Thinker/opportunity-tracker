@@ -36,6 +36,20 @@
       "when": 1787169230131,
       "tag": "0004_eminent_jocasta",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1787172820894,
+      "tag": "0005_tranquil_shocker",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1787173399600,
+      "tag": "0006_material_captain_cross",
+      "breakpoints": true
     }
   ]
 }

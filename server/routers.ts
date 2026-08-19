@@ -30,6 +30,9 @@ const profileInput = z.object({
   interests: z.array(z.string().max(120)).max(30).optional(),
   transitionInterests: z.array(z.string().max(120)).max(20).optional(),
   preferredOpportunityTypes: z.array(z.enum(opportunityTypes)).max(5).optional(),
+  excludedKeywords: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
+  excludedSourceIds: z.array(z.number().int().positive()).max(100).optional(),
+  excludedOpportunityTypes: z.array(z.enum(opportunityTypes)).max(5).optional(),
   inboxCheckFrequency: z.enum(["daily", "weekly", "off"]).optional(),
   onboardingCompleted: z.boolean().optional(),
   suitabilityWeight: z.number().int().min(0).max(100).optional(),
@@ -161,6 +164,29 @@ export const appRouter = router({
     feedback: protectedProcedure
       .input(z.object({ opportunityId: z.number().int().positive(), feedback: z.enum(["up", "down"]) }))
       .mutation(({ ctx, input }) => db.setMatchFeedback(ctx.user.id, input.opportunityId, input.feedback)),
+  }),
+  savedSearches: router({
+    list: protectedProcedure.query(({ ctx }) => db.listSavedSearches(ctx.user.id)),
+    create: protectedProcedure
+      .input(
+        z.object({
+          name: z.string().trim().min(2).max(120),
+          mode: z.enum(["tailored", "open"]).default("tailored"),
+          query: z.string().trim().max(120).nullable().optional(),
+          opportunityType: z.enum(opportunityTypes).nullable().optional(),
+          minimumScore: z.number().int().min(0).max(100).default(0),
+          deadlineWindowDays: z.number().int().positive().max(365).nullable().optional(),
+        })
+      )
+      .mutation(({ ctx, input }) =>
+        db.createSavedSearch(ctx.user.id, {
+          ...input,
+          query: input.query || null,
+          opportunityType: input.opportunityType ?? null,
+          deadlineWindowDays: input.deadlineWindowDays ?? null,
+        })
+      ),
+    delete: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ ctx, input }) => db.deleteSavedSearch(ctx.user.id, input.id)),
   }),
   applications: router({
     list: protectedProcedure.query(({ ctx }) => db.listApplications(ctx.user.id)),

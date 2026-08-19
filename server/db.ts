@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNull, like, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, like, lte, notInArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   applications,
@@ -10,6 +10,7 @@ import {
   opportunities,
   profiles,
   reminders,
+  savedSearches,
   sources,
   users,
 } from "../drizzle/schema";
@@ -117,6 +118,12 @@ export async function listOpportunityFeed(
       .filter(value => value.length >= 3)
       .slice(0, 12);
     if (profile?.preferredOpportunityTypes?.length) conditions.push(or(...profile.preferredOpportunityTypes.map(type => eq(opportunities.type, type)))!);
+    if (profile?.excludedOpportunityTypes?.length) conditions.push(notInArray(opportunities.type, profile.excludedOpportunityTypes));
+    if (profile?.excludedSourceIds?.length) conditions.push(or(isNull(opportunities.sourceId), notInArray(opportunities.sourceId, profile.excludedSourceIds))!);
+    for (const keyword of (profile?.excludedKeywords ?? []).map(value => value.trim()).filter(Boolean).slice(0, 30)) {
+      const pattern = `%${keyword.slice(0, 120)}%`;
+      conditions.push(sql`(${opportunities.title} NOT LIKE ${pattern} AND COALESCE(${opportunities.description}, '') NOT LIKE ${pattern})`);
+    }
     if (interests.length) {
       conditions.push(or(...interests.flatMap(interest => [like(opportunities.title, `%${interest}%`), like(opportunities.description, `%${interest}%`)]))!);
     }
@@ -128,6 +135,29 @@ export async function listOpportunityFeed(
     .leftJoin(matchScores, and(eq(matchScores.opportunityId, opportunities.id), eq(matchScores.userId, userId)))
     .where(and(...conditions))
     .orderBy(desc(matchScores.overall), opportunities.deadlineAt);
+}
+
+export async function listSavedSearches(userId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(savedSearches).where(eq(savedSearches.userId, userId)).orderBy(desc(savedSearches.updatedAt));
+}
+
+export async function createSavedSearch(
+  userId: number,
+  values: Omit<typeof savedSearches.$inferInsert, "userId" | "id" | "createdAt" | "updatedAt">
+) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const result = await db.insert(savedSearches).values({ userId, ...values });
+  return (await db.select().from(savedSearches).where(eq(savedSearches.id, Number(result[0].insertId))).limit(1))[0];
+}
+
+export async function deleteSavedSearch(userId: number, id: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  await db.delete(savedSearches).where(and(eq(savedSearches.id, id), eq(savedSearches.userId, userId)));
+  return { success: true } as const;
 }
 
 export async function getOpportunity(opportunityId: number) {
