@@ -38,3 +38,9 @@
 - [x] Assess Scholarship Region, International Conference Alerts, and additional reliable public opportunity sources for crawl compatibility and content relevance.
 - [x] Add source-specific collection and canonical-link indexing so indexed records lead users to original opportunity or application pages.
 - [x] Seed and verify the expanded scholarship and conference source network in the discovery feed.
+- [x] Prepare scheduler failure screenshots, timestamps, and a support-ready response for the open Manus Support case.
+- [x] Capture actual scheduler run-history screenshots showing failed runs, timestamps, and HTTP status 0.
+- [x] Capture actual production-side authentication evidence or document the platform limitation preventing a direct production-log screenshot.
+- [x] Add the actual screenshots and final task-link instructions to the support response package.
+- [x] Capture a faithful terminal-rendered image directly from the live scheduler-history command output.
+- [x] Re-check the finalized support package contains the screenshot attachments and task-share-link instructions.
