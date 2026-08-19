@@ -24,9 +24,9 @@
 - [x] Separate tailored discovery from open discovery so tailored results respect user interests while open search remains cross-domain.
 - [x] Generate a focus-aware application readiness plan listing recommended documents and preparation tasks.
 - [x] Add deadline and follow-up reminder creation, tracking, and notification controls for applications.
-- [ ] Verify the deployed recurring source-refresh callback completes successfully and records a source-run result.
+- [ ] Verify the deployed recurring source-refresh callback completes successfully and records a source-run result. **Blocked:** the platform callback reaches production without the required `app_session_id` cookie and is rejected before collection begins.
 - [x] Make PDF/DOCX extraction failures non-blocking after vault upload and add targeted parser-path tests.
-- [ ] Trigger and inspect a production scheduled source refresh to verify the deployed callback completes successfully.
+- [ ] Trigger and inspect a production scheduled source refresh to verify the deployed callback completes successfully. **Blocked:** the latest observed run reached the production authentication layer without a session cookie; scheduler history records a timeout with HTTP status `0`.
 - [x] Add saved searches and user controls for managing discovery preferences and exclusions.
 - [x] Expand discovery with rich relevance, source-quality, and opportunity-detail indicators.
 - [x] Add a calendar-style deadline view for active applications and follow-ups.
