@@ -6,7 +6,8 @@ import { systemRouter } from "./_core/systemRouter";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { storagePut } from "./storage";
 import * as db from "./db";
-import { runSourceCollection } from "./opportunityEngine";
+import { ensureBuiltInSources, runSourceCollection } from "./opportunityEngine";
+import { inferSourceType, publicSourceUrlError } from "./sourceUtils";
 import {
   applicationStages,
   documentTypes,
@@ -25,6 +26,10 @@ const profileInput = z.object({
   locations: z.array(z.string().max(120)).max(30).optional(),
   educationLevel: z.string().max(120).nullable().optional(),
   voiceNotes: z.string().max(6_000).nullable().optional(),
+  interests: z.array(z.string().max(120)).max(30).optional(),
+  transitionInterests: z.array(z.string().max(120)).max(20).optional(),
+  preferredOpportunityTypes: z.array(z.enum(opportunityTypes)).max(5).optional(),
+  onboardingCompleted: z.boolean().optional(),
   suitabilityWeight: z.number().int().min(0).max(100).optional(),
   urgencyWeight: z.number().int().min(0).max(100).optional(),
   efficiencyWeight: z.number().int().min(0).max(100).optional(),
@@ -35,6 +40,11 @@ function assertWeightTotal(input: { suitabilityWeight?: number; urgencyWeight?: 
   if (values.every(value => value !== undefined) && values.reduce((total, value) => total + (value ?? 0), 0) !== 100) {
     throw new TRPCError({ code: "BAD_REQUEST", message: "Score weights must total 100." });
   }
+}
+
+function assertPublicSourceUrl(url: string) {
+  const message = publicSourceUrlError(url);
+  if (message) throw new TRPCError({ code: "BAD_REQUEST", message });
 }
 
 export const appRouter = router({
@@ -92,7 +102,10 @@ export const appRouter = router({
       }),
   }),
   sources: router({
-    list: protectedProcedure.query(({ ctx }) => db.listSources(ctx.user.id)),
+    list: protectedProcedure.query(async ({ ctx }) => {
+      await ensureBuiltInSources();
+      return db.listSources(ctx.user.id);
+    }),
     create: protectedProcedure
       .input(
         z.object({
@@ -100,9 +113,20 @@ export const appRouter = router({
           url: z.string().url().max(2_000),
           type: z.enum(sourceTypes),
           category: z.enum(opportunityTypes).nullable().optional(),
+          shareRequested: z.boolean().optional(),
         })
       )
-      .mutation(({ ctx, input }) => db.addSource(ctx.user.id, { ...input, category: input.category ?? null })),
+      .mutation(async ({ ctx, input }) => {
+        assertPublicSourceUrl(input.url);
+        const source = await db.addSource(ctx.user.id, {
+          ...input,
+          type: inferSourceType(input.url, input.type),
+          category: input.category ?? null,
+          shareRequested: input.shareRequested ?? false,
+        });
+        const refresh = await runSourceCollection(source.id);
+        return { source, refresh };
+      }),
     run: protectedProcedure
       .input(z.object({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
@@ -110,6 +134,10 @@ export const appRouter = router({
         if (!source) throw new TRPCError({ code: "NOT_FOUND", message: "Source not found." });
         return runSourceCollection(source.id);
       }),
+    refreshCatalog: protectedProcedure.mutation(async () => {
+      await ensureBuiltInSources();
+      return runSourceCollection();
+    }),
   }),
   opportunities: router({
     list: protectedProcedure
@@ -119,6 +147,8 @@ export const appRouter = router({
             type: z.enum(opportunityTypes).optional(),
             minScore: z.number().int().min(0).max(100).optional(),
             deadlineBefore: z.date().optional(),
+            mode: z.enum(["tailored", "open"]).optional(),
+            search: z.string().max(120).optional(),
           })
           .optional()
       )
@@ -147,6 +177,30 @@ export const appRouter = router({
   }),
   notifications: router({
     list: protectedProcedure.query(({ ctx }) => db.listNotifications(ctx.user.id)),
+  }),
+  reminders: router({
+    list: protectedProcedure.query(({ ctx }) => db.listReminders(ctx.user.id)),
+    create: protectedProcedure
+      .input(z.object({ applicationId: z.number().int().positive().nullable().optional(), type: z.enum(["deadline", "follow_up", "preparation"]), title: z.string().min(2).max(300), dueAt: z.date() }))
+      .mutation(({ ctx, input }) => db.createReminder(ctx.user.id, { ...input, applicationId: input.applicationId ?? null })),
+    complete: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ ctx, input }) => db.completeReminder(ctx.user.id, input.id)),
+  }),
+  preparation: router({
+    plan: protectedProcedure.query(async ({ ctx }) => {
+      const [profile, documents] = await Promise.all([db.getProfile(ctx.user.id), db.listDocuments(ctx.user.id)]);
+      const available = new Set(documents.map(document => document.type));
+      const focus = profile?.preferredOpportunityTypes ?? [];
+      const rows = [
+        { key: "cv", title: "Current CV", reason: "Needed for almost every opportunity and application.", done: available.has("CV") || Boolean(profile?.cvText), type: "CV" },
+        { key: "transcript", title: "Official transcript", reason: "Frequently requested for scholarships, grants, and academic opportunities.", done: available.has("transcript"), type: "transcript" },
+        { key: "certificate", title: "Certificates & credentials", reason: "Supports technical, professional, and eligibility claims.", done: available.has("certificate"), type: "certificate" },
+        { key: "essay", title: "Reusable story bank", reason: "Keep core examples ready for motivation letters and statements of purpose.", done: available.has("essay"), type: "essay" },
+      ];
+      if (focus.includes("job")) rows.push({ key: "portfolio", title: "Portfolio or work samples", reason: "Recommended for role-based job applications.", done: false, type: "task" });
+      if (focus.some(type => type === "scholarship" || type === "grant")) rows.push({ key: "referees", title: "Referee shortlist", reason: "Confirm potential referees before application deadlines approach.", done: false, type: "task" });
+      if (focus.some(type => type === "conference" || type === "seminar")) rows.push({ key: "bio", title: "Short professional bio", reason: "Useful for registration, speaker, and abstract submissions.", done: false, type: "task" });
+      return rows;
+    }),
   }),
   documents: router({
     list: protectedProcedure.query(({ ctx }) => db.listDocuments(ctx.user.id)),

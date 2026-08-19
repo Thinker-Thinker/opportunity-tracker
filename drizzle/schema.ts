@@ -24,7 +24,7 @@ export const users = mysqlTable("users", {
 });
 
 export const opportunityTypes = ["scholarship", "grant", "seminar", "conference", "job"] as const;
-export const sourceTypes = ["rss", "api", "ats", "manual"] as const;
+export const sourceTypes = ["rss", "api", "ats", "web", "manual"] as const;
 export const applicationStages = [
   "new",
   "shortlisted",
@@ -55,6 +55,10 @@ export const profiles = mysqlTable(
     locations: json("locations").$type<string[]>(),
     educationLevel: varchar("educationLevel", { length: 120 }),
     voiceNotes: text("voiceNotes"),
+    interests: json("interests").$type<string[]>(),
+    transitionInterests: json("transitionInterests").$type<string[]>(),
+    preferredOpportunityTypes: json("preferredOpportunityTypes").$type<(typeof opportunityTypes)[number][]>(),
+    onboardingCompleted: boolean("onboardingCompleted").notNull().default(false),
     suitabilityWeight: int("suitabilityWeight").notNull().default(50),
     urgencyWeight: int("urgencyWeight").notNull().default(30),
     efficiencyWeight: int("efficiencyWeight").notNull().default(20),
@@ -74,6 +78,11 @@ export const sources = mysqlTable(
     type: mysqlEnum("type", sourceTypes).notNull(),
     category: mysqlEnum("category", opportunityTypes),
     isPublic: boolean("isPublic").notNull().default(false),
+    isBuiltIn: boolean("isBuiltIn").notNull().default(false),
+    shareRequested: boolean("shareRequested").notNull().default(false),
+    reviewStatus: mysqlEnum("reviewStatus", ["private", "pending_review", "approved", "rejected"]).notNull().default("private"),
+    qualityScore: int("qualityScore"),
+    approvedAt: timestamp("approvedAt"),
     status: mysqlEnum("status", ["active", "paused", "error"]).notNull().default("active"),
     lastRunAt: timestamp("lastRunAt"),
     lastError: text("lastError"),
@@ -88,6 +97,7 @@ export const opportunities = mysqlTable(
   {
     id: int("id").autoincrement().primaryKey(),
     sourceId: int("sourceId"),
+    ownerId: int("ownerId"),
     canonicalKey: varchar("canonicalKey", { length: 320 }).notNull().unique(),
     title: varchar("title", { length: 500 }).notNull(),
     type: mysqlEnum("type", opportunityTypes).notNull(),
@@ -112,6 +122,7 @@ export const opportunities = mysqlTable(
     index("opportunities_type_index").on(table.type),
     index("opportunities_deadline_index").on(table.deadlineAt),
     index("opportunities_source_index").on(table.sourceId),
+    index("opportunities_owner_index").on(table.ownerId),
   ]
 );
 
@@ -154,6 +165,26 @@ export const applications = mysqlTable(
   table => [
     uniqueIndex("applications_user_opportunity_unique").on(table.userId, table.opportunityId),
     index("applications_user_stage_index").on(table.userId, table.stage),
+  ]
+);
+
+export const reminders = mysqlTable(
+  "reminders",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    applicationId: int("applicationId"),
+    type: mysqlEnum("type", ["deadline", "follow_up", "preparation"]).notNull().default("follow_up"),
+    title: varchar("title", { length: 300 }).notNull(),
+    dueAt: timestamp("dueAt").notNull(),
+    status: mysqlEnum("status", ["active", "done"]).notNull().default("active"),
+    completedAt: timestamp("completedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    index("reminders_user_due_index").on(table.userId, table.dueAt),
+    index("reminders_application_index").on(table.applicationId),
   ]
 );
 

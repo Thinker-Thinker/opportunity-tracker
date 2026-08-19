@@ -12,7 +12,16 @@
 - [x] Implement a protected scheduled pipeline endpoint for collection, normalization, deduplication, re-scoring, and notifications.
 - [x] Establish an elegant, responsive, accessible product design and polished interaction system.
 - [x] Add automated tests, verify desktop and mobile experience, and address functional or visual issues.
-- [ ] Save a verified project checkpoint and provide delivery guidance.
+- [x] Save a verified project checkpoint and provide delivery guidance.
 - [ ] Activate the project-level recurring source refresh after the user publishes the application.
 - [ ] Add production Gmail/Outlook OAuth and email delivery for daily/weekly digests.
 - [ ] Add PDF/DOCX CV text extraction and document-vault version/expiry management enhancements.
+- [x] Diagnose and fix the discovery feed so a newly added source can be collected, normalized, scored, and displayed without manual intervention.
+- [x] Seed the platform with maintained built-in public sources for scholarships, grants, conferences, seminars, and jobs.
+- [x] Add an opt-in community-source submission workflow that evaluates a user-provided source for relevance and promotes approved sources to the shared internal catalog.
+- [x] Add first-sign-up interest onboarding for domains, opportunity types, career stage, locations, languages, and transition interests.
+- [x] Automatically route newly signed-up users with onboardingCompleted=false into the onboarding flow before dashboard or discovery access.
+- [x] Separate tailored discovery from open discovery so tailored results respect user interests while open search remains cross-domain.
+- [x] Generate a focus-aware application readiness plan listing recommended documents and preparation tasks.
+- [x] Add deadline and follow-up reminder creation, tracking, and notification controls for applications.
+- [ ] Activate the recurring source-refresh schedule against the published application and verify production collection.

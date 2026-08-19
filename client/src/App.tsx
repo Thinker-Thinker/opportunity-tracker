@@ -9,9 +9,11 @@ import Drafts from "./pages/Drafts";
 import Home from "./pages/Home";
 import NotFound from "./pages/NotFound";
 import Opportunities from "./pages/Opportunities";
+import Onboarding from "./pages/Onboarding";
 import Profile from "./pages/Profile";
+import Reminders from "./pages/Reminders";
 import { Route, Switch } from "wouter";
 
 const withDashboard = (Component: React.ComponentType) => () => <DashboardLayout><Component /></DashboardLayout>;
-function Router() { return <Switch><Route path="/" component={withDashboard(Home)} /><Route path="/opportunities" component={withDashboard(Opportunities)} /><Route path="/applications" component={withDashboard(Applications)} /><Route path="/documents" component={withDashboard(Documents)} /><Route path="/drafts" component={withDashboard(Drafts)} /><Route path="/profile" component={withDashboard(Profile)} /><Route path="/404" component={NotFound} /><Route component={NotFound} /></Switch>; }
+function Router() { return <Switch><Route path="/" component={withDashboard(Home)} /><Route path="/onboarding" component={withDashboard(Onboarding)} /><Route path="/opportunities" component={withDashboard(Opportunities)} /><Route path="/applications" component={withDashboard(Applications)} /><Route path="/reminders" component={withDashboard(Reminders)} /><Route path="/documents" component={withDashboard(Documents)} /><Route path="/drafts" component={withDashboard(Drafts)} /><Route path="/profile" component={withDashboard(Profile)} /><Route path="/404" component={NotFound} /><Route component={NotFound} /></Switch>; }
 export default function App() { return <ErrorBoundary><ThemeProvider defaultTheme="light"><TooltipProvider><Toaster richColors position="top-right" /><Router /></TooltipProvider></ThemeProvider></ErrorBoundary>; }

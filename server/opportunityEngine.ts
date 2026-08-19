@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, like, lte } from "drizzle-orm";
+import { and, desc, eq, gte, like, lte, or } from "drizzle-orm";
 import { invokeLLM } from "./_core/llm";
 import { getDb } from "./db";
 import { applications, documents, matchScores, notifications, opportunities, profiles, sources } from "../drizzle/schema";
@@ -19,6 +19,13 @@ type CollectedOpportunity = {
   postedAt?: Date | null;
   requirements?: string[];
 };
+
+const BUILT_IN_SOURCES: Array<Pick<SourceRow, "name" | "url" | "type" | "category">> = [
+  { name: "Remote OK", url: "https://remoteok.com/api", type: "api", category: "job" },
+  { name: "Conference Board — Conferences", url: "https://www.conference-board.org/rss/rss.cfm?type=conferences", type: "rss", category: "conference" },
+  { name: "Simpler Grants.gov", url: "https://simpler.grants.gov/search", type: "web", category: "grant" },
+  { name: "ScholarshipPortal", url: "https://www.scholarshipportal.com/", type: "web", category: "scholarship" },
+];
 
 const MAX_ITEMS_PER_SOURCE = 25;
 
@@ -75,21 +82,36 @@ function parseJsonJobs(payload: unknown): CollectedOpportunity[] {
   return toArray(payload).slice(0, MAX_ITEMS_PER_SOURCE).map(item => {
     const categories = item.categories as Record<string, unknown> | undefined;
     const location = typeof item.location === "string" ? item.location : typeof categories?.location === "string" ? categories.location : (item.location as Record<string, unknown> | undefined)?.name as string | undefined;
-    const url = String(item.absolute_url ?? item.hostedUrl ?? item.jobUrl ?? item.url ?? "");
+    const url = String(item.absolute_url ?? item.hostedUrl ?? item.jobUrl ?? item.apply_url ?? item.applyUrl ?? item.url ?? "");
     return {
-      title: String(item.title ?? item.name ?? ""),
+      title: String(item.title ?? item.name ?? item.position ?? item.text ?? ""),
       url,
       description: cleanText(String(item.content ?? item.descriptionPlain ?? item.descriptionHtml ?? item.description ?? "")),
-      organization: typeof item.companyName === "string" ? item.companyName : null,
+      organization: typeof item.companyName === "string" ? item.companyName : typeof item.company === "string" ? item.company : null,
       location: location ?? null,
       postedAt: parseDate(String(item.updated_at ?? item.createdAt ?? item.publishedAt ?? "")),
-      requirements: Array.isArray(item.requirements) ? item.requirements.filter((value): value is string => typeof value === "string") : [],
+      requirements: Array.isArray(item.requirements) ? item.requirements.filter((value): value is string => typeof value === "string") : Array.isArray(item.tags) ? item.tags.filter((value): value is string => typeof value === "string") : [],
     };
   }).filter(item => item.title && item.url);
 }
 
+function parseWebPage(html: string, baseUrl: string): CollectedOpportunity[] {
+  const anchors = Array.from(html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi));
+  const seen = new Set<string>();
+  const host = new URL(baseUrl).hostname.replace(/^www\./, "");
+  return anchors.flatMap((match) => {
+    const title = cleanText(match[2]);
+    const href = match[1]?.trim();
+    if (!href || !title || title.length < 4 || !/scholarship|grant|fund|job|career|internship|fellowship|conference|seminar|workshop|webinar|opportunit|apply/i.test(`${title} ${href}`)) return [];
+    let url: string;
+    try { url = new URL(href, baseUrl).toString(); } catch { return []; }
+    if (!/^https?:/.test(url) || seen.has(url)) return [];
+    seen.add(url);
+    return [{ title: title.slice(0, 500), url, description: `Discovered on ${host}.`, organization: host }];
+  }).slice(0, MAX_ITEMS_PER_SOURCE);
+}
+
 async function collectFromSource(source: SourceRow) {
-  if (source.type === "manual") return [];
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
@@ -97,9 +119,31 @@ async function collectFromSource(source: SourceRow) {
     if (!response.ok) throw new Error(`Source returned ${response.status}`);
     const contentType = response.headers.get("content-type") ?? "";
     const body = await response.text();
-    if (source.type === "rss" || contentType.includes("xml") || body.trim().startsWith("<")) return parseRss(body);
+    if (source.type === "rss" || contentType.includes("xml") || body.trim().startsWith("<?xml") || body.trim().startsWith("<rss")) return parseRss(body);
+    if (source.type === "web" || source.type === "manual" || contentType.includes("text/html")) return parseWebPage(body, source.url);
     return parseJsonJobs(JSON.parse(body));
   } finally { clearTimeout(timeout); }
+}
+
+function sourceQuality(source: SourceRow, collected: CollectedOpportunity[]) {
+  const distinct = new Set(collected.map(item => item.url)).size;
+  const populated = collected.filter(item => item.title.length > 8 && item.url.startsWith("http")).length;
+  const trustedHost = /\.gov\b|\.edu\b|\.org\b/.test(new URL(source.url).hostname) ? 12 : 0;
+  return Math.min(100, distinct ? 35 + Math.min(45, populated * 6) + trustedHost + (source.type === "rss" || source.type === "api" || source.type === "ats" ? 8 : 0) : 10);
+}
+
+export async function ensureBuiltInSources() {
+  const db = await getDb();
+  if (!db) return 0;
+  let created = 0;
+  for (const source of BUILT_IN_SOURCES) {
+    const existing = await db.select({ id: sources.id }).from(sources).where(eq(sources.url, source.url)).limit(1);
+    if (!existing.length) {
+      await db.insert(sources).values({ ...source, userId: null, isPublic: true, isBuiltIn: true, shareRequested: false, reviewStatus: "approved", status: "active" });
+      created += 1;
+    }
+  }
+  return created;
 }
 
 function keywordSet(values: string[]) {
@@ -169,7 +213,8 @@ async function upsertOpportunity(source: SourceRow, item: CollectedOpportunity) 
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   const canonicalKey = createHash("sha256").update(`${source.id}|${item.url}|${item.title.toLowerCase()}`).digest("hex");
-  const values = { sourceId: source.id, canonicalKey, title: item.title.slice(0, 500), type: guessType(source, item), organization: item.organization?.slice(0, 320) ?? null, location: item.location?.slice(0, 320) ?? null, url: item.url, description: item.description ?? null, requirements: item.requirements ?? [], deadlineAt: item.deadlineAt ?? null, eventAt: item.eventAt ?? null, postedAt: item.postedAt ?? null, fetchedAt: new Date(), lastSeenAt: new Date(), status: "active" as const };
+  const ownerId = source.isBuiltIn || source.reviewStatus === "approved" ? null : source.userId;
+  const values = { sourceId: source.id, ownerId, canonicalKey, title: item.title.slice(0, 500), type: guessType(source, item), organization: item.organization?.slice(0, 320) ?? null, location: item.location?.slice(0, 320) ?? null, url: item.url, description: item.description ?? null, requirements: item.requirements ?? [], deadlineAt: item.deadlineAt ?? null, eventAt: item.eventAt ?? null, postedAt: item.postedAt ?? null, fetchedAt: new Date(), lastSeenAt: new Date(), status: "active" as const };
   await db.insert(opportunities).values(values).onDuplicateKeyUpdate({ set: { ...values, updatedAt: new Date() } });
   return (await db.select().from(opportunities).where(eq(opportunities.canonicalKey, canonicalKey)).limit(1))[0];
 }
@@ -177,7 +222,7 @@ async function upsertOpportunity(source: SourceRow, item: CollectedOpportunity) 
 async function scoreForAllProfiles(opportunity: OpportunityRow) {
   const db = await getDb();
   if (!db) return 0;
-  const allProfiles = await db.select().from(profiles).limit(40);
+  const allProfiles = opportunity.ownerId ? await db.select().from(profiles).where(eq(profiles.userId, opportunity.ownerId)).limit(1) : await db.select().from(profiles).limit(40);
   let scored = 0;
   for (const profile of allProfiles) {
     const vault = await db.select().from(documents).where(eq(documents.userId, profile.userId));
@@ -223,7 +268,8 @@ async function createDeadlineNotifications() {
 export async function runSourceCollection(sourceId?: number) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
-  const activeSources = await db.select().from(sources).where(sourceId ? and(eq(sources.id, sourceId), eq(sources.status, "active")) : eq(sources.status, "active")).orderBy(desc(sources.updatedAt)).limit(sourceId ? 1 : 10);
+  if (!sourceId) await ensureBuiltInSources();
+  const activeSources = await db.select().from(sources).where(sourceId ? eq(sources.id, sourceId) : or(eq(sources.status, "active"), eq(sources.status, "error"))).orderBy(desc(sources.updatedAt)).limit(sourceId ? 1 : 20);
   const summary = { sources: activeSources.length, opportunities: 0, scores: 0, deadlineAlerts: 0, errors: [] as string[] };
   for (const source of activeSources) {
     try {
@@ -232,7 +278,10 @@ export async function runSourceCollection(sourceId?: number) {
         const opportunity = await upsertOpportunity(source, item);
         if (opportunity) { summary.opportunities += 1; summary.scores += await scoreForAllProfiles(opportunity); }
       }
-      await db.update(sources).set({ lastRunAt: new Date(), lastError: null, status: "active", updatedAt: new Date() }).where(eq(sources.id, source.id));
+      const qualityScore = sourceQuality(source, collected);
+      const promote = source.shareRequested && qualityScore >= 60 && collected.length >= 3;
+      await db.update(sources).set({ lastRunAt: new Date(), lastError: null, status: "active", qualityScore, isPublic: promote || source.isPublic, reviewStatus: promote ? "approved" : source.reviewStatus, approvedAt: promote ? new Date() : source.approvedAt, updatedAt: new Date() }).where(eq(sources.id, source.id));
+      if (promote) await db.update(opportunities).set({ ownerId: null, updatedAt: new Date() }).where(eq(opportunities.sourceId, source.id));
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown collection error";
       summary.errors.push(`${source.name}: ${message}`);

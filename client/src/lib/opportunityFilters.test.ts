@@ -15,4 +15,11 @@ describe("buildOpportunityFilter", () => {
       deadlineBefore: new Date("2026-09-18T12:00:00.000Z"),
     });
   });
+
+  it("includes explicit discovery mode and open-catalog search", () => {
+    expect(buildOpportunityFilter("all", "0", "", now, "open", "renewable energy")).toEqual({
+      mode: "open",
+      search: "renewable energy",
+    });
+  });
 });

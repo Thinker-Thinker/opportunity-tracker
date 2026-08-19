@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, like, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import {
   applications,
@@ -9,6 +9,7 @@ import {
   notifications,
   opportunities,
   profiles,
+  reminders,
   sources,
   users,
 } from "../drizzle/schema";
@@ -74,7 +75,11 @@ export async function saveProfile(
 export async function listSources(userId: number) {
   const db = await getDb();
   if (!db) return [];
-  return db.select().from(sources).where(eq(sources.userId, userId)).orderBy(desc(sources.updatedAt));
+  return db
+    .select()
+    .from(sources)
+    .where(or(eq(sources.userId, userId), eq(sources.isBuiltIn, true), eq(sources.reviewStatus, "approved")))
+    .orderBy(desc(sources.isBuiltIn), desc(sources.updatedAt));
 }
 
 export async function getSourceForUser(userId: number, sourceId: number) {
@@ -86,20 +91,36 @@ export async function getSourceForUser(userId: number, sourceId: number) {
 export async function addSource(userId: number, values: Omit<typeof sources.$inferInsert, "userId" | "id">) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
-  const result = await db.insert(sources).values({ userId, ...values });
+  const reviewStatus = values.shareRequested ? "pending_review" : "private";
+  const result = await db.insert(sources).values({ userId, ...values, isBuiltIn: false, reviewStatus });
   return (await db.select().from(sources).where(eq(sources.id, Number(result[0].insertId))).limit(1))[0];
 }
 
 export async function listOpportunityFeed(
   userId: number,
-  filters: { type?: (typeof opportunities.$inferSelect)["type"]; minScore?: number; deadlineBefore?: Date }
+  filters: { type?: (typeof opportunities.$inferSelect)["type"]; minScore?: number; deadlineBefore?: Date; mode?: "tailored" | "open"; search?: string }
 ) {
   const db = await getDb();
   if (!db) return [];
-  const conditions = [eq(opportunities.status, "active")];
+  const conditions = [eq(opportunities.status, "active"), or(eq(opportunities.ownerId, userId), isNull(opportunities.ownerId))!];
   if (filters.type) conditions.push(eq(opportunities.type, filters.type));
   if (filters.minScore !== undefined) conditions.push(gte(matchScores.overall, filters.minScore));
   if (filters.deadlineBefore) conditions.push(lte(opportunities.deadlineAt, filters.deadlineBefore));
+  if (filters.search?.trim()) {
+    const search = `%${filters.search.trim().slice(0, 120)}%`;
+    conditions.push(or(like(opportunities.title, search), like(opportunities.description, search), like(opportunities.organization, search))!);
+  }
+  if (filters.mode !== "open") {
+    const profile = await getProfile(userId);
+    const interests = Array.from(new Set([...(profile?.interests ?? []), ...(profile?.domains ?? []), ...(profile?.transitionInterests ?? [])]))
+      .map(value => value.trim())
+      .filter(value => value.length >= 3)
+      .slice(0, 12);
+    if (profile?.preferredOpportunityTypes?.length) conditions.push(or(...profile.preferredOpportunityTypes.map(type => eq(opportunities.type, type)))!);
+    if (interests.length) {
+      conditions.push(or(...interests.flatMap(interest => [like(opportunities.title, `%${interest}%`), like(opportunities.description, `%${interest}%`)]))!);
+    }
+  }
   return db
     .select({ opportunity: opportunities, source: sources, match: matchScores })
     .from(opportunities)
@@ -206,4 +227,24 @@ export async function listNotifications(userId: number) {
   const db = await getDb();
   if (!db) return [];
   return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt)).limit(30);
+}
+
+export async function listReminders(userId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(reminders).where(eq(reminders.userId, userId)).orderBy(reminders.status, reminders.dueAt).limit(80);
+}
+
+export async function createReminder(userId: number, values: Omit<typeof reminders.$inferInsert, "userId" | "id">) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const result = await db.insert(reminders).values({ userId, ...values });
+  return (await db.select().from(reminders).where(eq(reminders.id, Number(result[0].insertId))).limit(1))[0];
+}
+
+export async function completeReminder(userId: number, id: number) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  await db.update(reminders).set({ status: "done", completedAt: new Date(), updatedAt: new Date() }).where(and(eq(reminders.id, id), eq(reminders.userId, userId)));
+  return (await db.select().from(reminders).where(and(eq(reminders.id, id), eq(reminders.userId, userId))).limit(1))[0];
 }
