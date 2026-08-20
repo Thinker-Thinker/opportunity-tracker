@@ -477,7 +477,7 @@ export default function Opportunities() {
                     </Badge>
                   ) : opportunity.destinationStatus === "source_page" ? (
                     <Badge variant="outline" className="border-border text-[0.62rem] font-bold text-muted-foreground">
-                      Source-page link
+                      Application portal not verified
                     </Badge>
                   ) : null}
                 </div>
@@ -625,25 +625,23 @@ export default function Opportunities() {
                       <EyeOff className="h-3.5 w-3.5" />
                     </Button>
                   ) : null}
-                  <a href={opportunity.url} target="_blank" rel="noreferrer">
-                    <Button size="sm" variant="outline" className="h-8 text-xs">
-                      Source page
-                      <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
-                    </Button>
-                  </a>
-                  {opportunity.applicationUrl &&
-                  opportunity.applicationUrl !== opportunity.url ? (
+                  {opportunity.destinationStatus === "direct" &&
+                  opportunity.applicationUrl ? (
                     <a
                       href={opportunity.applicationUrl}
                       target="_blank"
                       rel="noreferrer"
                     >
                       <Button size="sm" className="h-8 text-xs">
-                        Apply / register
+                        Apply now
                         <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
                       </Button>
                     </a>
-                  ) : null}
+                  ) : (
+                    <span className="self-center px-1 text-[0.68rem] font-semibold text-muted-foreground">
+                      Application portal not yet verified
+                    </span>
+                  )}
                   <Button
                     size="sm"
                     className="ml-1"

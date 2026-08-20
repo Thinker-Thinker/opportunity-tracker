@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUILT_IN_SOURCES, buildFallbackSummary, calculateCompositeScore, calculateEfficiencyScore, calculateUrgencyScore, extractStructuredPageFacts, extractVisiblePageText, fallbackSuitability, isAccessRestrictedPage, parseOpportunityDesk, parseScholarshipAmerica, parseScholarshipRegionFeed, parseWebPage, resolveDirectApplicationUrl, shouldAttemptEnrichment } from "./opportunityEngine";
+import { BUILT_IN_SOURCES, buildFallbackSummary, calculateCompositeScore, calculateEfficiencyScore, calculateUrgencyScore, extractStructuredPageFacts, extractVisiblePageText, fallbackSuitability, isAccessRestrictedPage, parseOpportunityDesk, parseScholarshipAmerica, parseScholarshipRegionFeed, parseWebPage, resolveDirectApplicationUrl, resolveOrganizerWebsiteUrl, shouldAttemptEnrichment } from "./opportunityEngine";
 
 describe("opportunity scoring utilities", () => {
   const reference = Date.UTC(2026, 7, 19, 12, 0, 0);
@@ -149,11 +149,12 @@ describe("opportunity scoring utilities", () => {
     `;
     expect(extractVisiblePageText(page)).toContain("300-word abstract");
     expect(extractVisiblePageText(page)).not.toContain("Discover thousands of calls");
-    expect(resolveDirectApplicationUrl(page, "https://www.cfplist.com/CFP/49763")).toBe("https://organizer.example.org/loneliness");
+    expect(resolveDirectApplicationUrl(page, "https://www.cfplist.com/CFP/49763")).toBeNull();
+    expect(resolveOrganizerWebsiteUrl(page, "https://www.cfplist.com/CFP/49763")).toBe("https://organizer.example.org/loneliness");
     expect(resolveDirectApplicationUrl('<div class="entry"><a href="/Submit">Submit CFP</a></div>', "https://www.cfplist.com/CFP/49763")).toBeNull();
   });
 
-  it("scopes Conference Alerts enrichment to the event card and uses its external event website", () => {
+  it("scopes Conference Alerts enrichment to the event card without treating its event website as an application", () => {
     const html = `
       <div id="loginDivContainer">Log in Username Password Subscribe</div>
       <div id="eventInfoContainer"><span id="eventNameHeader">Conference on Green Technology</span><span id="eventDate">19th to 21st August 2026</span><span>Chennai, India</span><a href="https://organizer.example.org/green-tech">event website</a><p>Check the event website for more details.</p></div>
@@ -163,7 +164,15 @@ describe("opportunity scoring utilities", () => {
     expect(text).toContain("Chennai, India");
     expect(text).not.toContain("Username Password");
     expect(text).not.toContain("-->");
-    expect(resolveDirectApplicationUrl(html, "https://conferencealerts.com/show-event?id=1")).toBe("https://organizer.example.org/green-tech");
+    expect(resolveDirectApplicationUrl(html, "https://conferencealerts.com/show-event?id=1")).toBeNull();
+    expect(resolveOrganizerWebsiteUrl(html, "https://conferencealerts.com/show-event?id=1")).toBe("https://organizer.example.org/green-tech");
+  });
+
+  it("rejects aggregator registration links and resolves an explicit application action on an organizer page", () => {
+    const aggregatorPage = `<main><a href="https://conferencealerts.com/register?id=123">Register now</a><a href="https://events.example.edu/annual-conference">Conference website</a></main>`;
+    expect(resolveDirectApplicationUrl(aggregatorPage, "https://conferencealerts.com/show-event?id=123")).toBeNull();
+    expect(resolveOrganizerWebsiteUrl(aggregatorPage, "https://conferencealerts.com/show-event?id=123")).toBe("https://events.example.edu/annual-conference");
+    expect(resolveDirectApplicationUrl('<main><a href="/register">Register now</a></main>', "https://events.example.edu/annual-conference")).toBe("https://events.example.edu/register");
   });
 
   it("preserves safe source-page fallback behavior when detail content is access restricted", () => {

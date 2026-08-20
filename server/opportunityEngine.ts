@@ -141,6 +141,30 @@ export function shouldAttemptEnrichment(status: OpportunityRow["enrichmentStatus
   return status === "pending" || status === "failed";
 }
 
+const AGGREGATOR_HOSTS = [
+  "conferencealerts.com",
+  "internationalconferencealerts.com",
+  "cfplist.com",
+  "opportunitydesk.org",
+  "scholarshipregion.com",
+  "scholarshipamerica.org",
+  "remoteok.com",
+];
+
+function isAggregatorHost(host: string) {
+  const normalizedHost = host.replace(/^www\./, "").toLowerCase();
+  return AGGREGATOR_HOSTS.some(aggregator => normalizedHost === aggregator || normalizedHost.endsWith(`.${aggregator}`));
+}
+
+function toAbsoluteHttpUrl(href: string, pageUrl: string) {
+  try {
+    const url = new URL(href, pageUrl);
+    return /^https?:$/.test(url.protocol) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveDirectApplicationUrl(html: string, pageUrl: string) {
   const anchors = Array.from(selectPrimaryContentHtml(html).matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi));
   const candidates = anchors.flatMap(match => {
@@ -148,27 +172,53 @@ export function resolveDirectApplicationUrl(html: string, pageUrl: string) {
     const aria = attributes.match(/\b(?:aria-label|title)=["']([^"']+)["']/i)?.[1] ?? "";
     const label = cleanText(`${match[2]} ${aria}`).toLowerCase();
     if (/how to apply|application guide|application requirements|application process|learn more|read more/.test(label)) return [];
-    let url: string;
-    try { url = new URL(match[1], pageUrl).toString(); } catch { return []; }
-    if (!/^https?:\/\//i.test(url)) return [];
+    const resolvedUrl = toAbsoluteHttpUrl(match[1], pageUrl);
+    if (!resolvedUrl) return [];
+    const url = resolvedUrl.toString();
     const sourceHost = new URL(pageUrl).hostname.toLowerCase();
-    const candidateHost = new URL(url).hostname.toLowerCase();
-    const candidatePath = new URL(url).pathname.toLowerCase();
+    const candidateHost = resolvedUrl.hostname.toLowerCase();
+    const candidatePath = resolvedUrl.pathname.toLowerCase();
     if (sourceHost.endsWith("opportunitydesk.org") && candidatePath.startsWith("/odic/")) return [];
     if (sourceHost.endsWith("cfplist.com") && candidateHost.endsWith("cfplist.com") && /\/(?:submit|pro(?:\/|$)|newsletter|popularcfps|locations|guidebook)(?:\/|$)/.test(candidatePath)) return [];
-    const isExternalCfpOrganizerLink = sourceHost.endsWith("cfplist.com")
-      && !candidateHost.endsWith("cfplist.com")
-      && /(?:submit|conference|organizer|website|details|https?:\/\/|www\.)/.test(label);
-    if (isExternalCfpOrganizerLink) return [{ url, score: 4 }];
-    const isConferenceAlertsEventWebsite = sourceHost.endsWith("conferencealerts.com")
-      && !candidateHost.endsWith("conferencealerts.com")
-      && /(?:event|conference) website/.test(label);
-    if (isConferenceAlertsEventWebsite) return [{ url, score: 4 }];
     if (!/\b(apply|application|register|registration|submit)\b/.test(label)) return [];
+    if (isAggregatorHost(candidateHost)) return [];
     const score = /apply now|start application|submit application|application form|register now|register here/.test(label) ? 3 : 2;
     return [{ url, score }];
   });
   return candidates.sort((left, right) => right.score - left.score)[0]?.url ?? null;
+}
+
+export function resolveOrganizerWebsiteUrl(html: string, pageUrl: string) {
+  const anchors = Array.from(selectPrimaryContentHtml(html).matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi));
+  for (const match of anchors) {
+    const attributes = match[0];
+    const aria = attributes.match(/\b(?:aria-label|title)=["']([^"']+)["']/i)?.[1] ?? "";
+    const label = cleanText(`${match[2]} ${aria}`).toLowerCase();
+    if (!/(?:event|conference|organizer|official) website|organizer details|visit (?:the )?website/.test(label)) continue;
+    const url = toAbsoluteHttpUrl(match[1], pageUrl);
+    if (url && !isAggregatorHost(url.hostname)) return url.toString();
+  }
+  return null;
+}
+
+async function resolveVerifiedApplicationUrl(html: string, pageUrl: string) {
+  const directApplicationUrl = resolveDirectApplicationUrl(html, pageUrl);
+  if (directApplicationUrl) return directApplicationUrl;
+  const organizerUrl = resolveOrganizerWebsiteUrl(html, pageUrl);
+  if (!organizerUrl) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), DETAIL_PAGE_TIMEOUT_MS);
+  try {
+    const response = await fetch(organizerUrl, { headers: { "user-agent": "OpportunityAtlas/1.0 (+application-link-verification)" }, signal: controller.signal });
+    const contentType = response.headers.get("content-type") ?? "";
+    const body = (await response.text()).slice(0, DETAIL_PAGE_MAX_CHARS);
+    if (!response.ok || !contentType.includes("text/html") || isAccessRestrictedPage(response.status, body)) return null;
+    return resolveDirectApplicationUrl(body, organizerUrl);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function buildFallbackSummary(title: string, detailText: string) {
@@ -391,8 +441,7 @@ async function enrichOpportunity(opportunity: OpportunityRow) {
     if (!response.ok || !contentType.includes("text/html")) throw new Error(`Detail page returned ${response.status || "an unsupported content type"}`);
     const detailText = extractVisiblePageText(body);
     if (detailText.length < 80) throw new Error("Detail page did not contain enough public text to enrich");
-    const directApplicationUrl = resolveDirectApplicationUrl(body, opportunity.url);
-    const applicationUrl = directApplicationUrl ?? (opportunity.applicationUrl && opportunity.applicationUrl !== opportunity.url ? opportunity.applicationUrl : null);
+    const applicationUrl = await resolveVerifiedApplicationUrl(body, opportunity.url);
     const facts = await summarizeDetailPage(opportunity.title, opportunity.type, detailText);
     await db.update(opportunities).set({
       description: facts.summary,

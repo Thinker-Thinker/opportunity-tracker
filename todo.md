@@ -57,3 +57,5 @@
 - [x] Exclude Scholarship Region roundup articles so one feed item does not represent multiple separate opportunities.
 - [x] Prefer structured JobPosting detail content over RemoteOK navigation and related-job text when generating job summaries.
 - [x] Expand structured-field verification across scholarship, conference, and job sources, distinguishing unavailable facts from extraction gaps.
+- [x] Show Apply now only for a verified first-party organizer or application portal; never label another aggregator or directory as an application destination.
+- [x] Provide a clear non-application fallback when no verified application portal can be resolved from an opportunity detail page.
