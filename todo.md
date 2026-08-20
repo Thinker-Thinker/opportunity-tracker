@@ -51,9 +51,9 @@
 - [x] Restrict direct-destination extraction to opportunity-page content and remove navigation-level application links or non-opportunity source records.
 - [x] Update keyword and AI matching inputs to incorporate enriched summaries and add regression coverage.
 - [x] Surface direct-application, source-page fallback, access-restricted, and pending enrichment statuses in discovery.
-- [ ] Verify structured eligibility, preparation, deadline, and benefit extraction using representative detail pages and database assertions.
+- [x] Verify structured eligibility, preparation, deadline, and benefit extraction using representative detail pages and database assertions.
 - [x] Exclude CFPList directory navigation, subscription copy, and global submission pages from factual summaries and direct-destination resolution.
 - [x] Retry transient detail-page enrichment failures on later bounded refreshes while preserving access-restricted records as source-page fallbacks.
 - [x] Exclude Scholarship Region roundup articles so one feed item does not represent multiple separate opportunities.
 - [x] Prefer structured JobPosting detail content over RemoteOK navigation and related-job text when generating job summaries.
-- [ ] Expand structured-field verification across scholarship, conference, and job sources, distinguishing unavailable facts from extraction gaps.
+- [x] Expand structured-field verification across scholarship, conference, and job sources, distinguishing unavailable facts from extraction gaps.

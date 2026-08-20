@@ -72,6 +72,7 @@ function parseDate(value: string | null | undefined) {
 }
 
 function selectPrimaryContentHtml(html: string) {
+  const conferenceAlertsEntry = html.match(/<div\b[^>]*id=["']eventInfoContainer["'][^>]*>([\s\S]*?)(?=<div\b[^>]*\bid=["']|<\/body>)/i)?.[1];
   const cfpEntryStart = html.search(/<div\b[^>]*class=["'][^"']*\bentry\b[^"']*["'][^>]*>/i);
   const cfpEntryAndBody = cfpEntryStart >= 0 ? html.slice(cfpEntryStart) : null;
   const cfpSidebarStart = cfpEntryAndBody?.search(/<div\b[^>]*(?:id=["']sidebar["']|class=["'][^"']*sidebar-offcanvas[^"']*["'])/i) ?? -1;
@@ -79,6 +80,7 @@ function selectPrimaryContentHtml(html: string) {
   return html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]
     ?? html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1]
     ?? html.match(/<div\b[^>]*class=["'][^"']*(?:entry-content|post-content|article-content|opportunity-content)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1]
+    ?? conferenceAlertsEntry
     ?? cfpEntry
     ?? html;
 }
@@ -116,12 +118,13 @@ function extractJobPostingDescription(html: string) {
 export function extractVisiblePageText(html: string) {
   const preferredContent = selectPrimaryContentHtml(html);
   const structuredJobDescription = extractJobPostingDescription(html);
-  const isDedicatedEntry = /<div\b[^>]*class=["'][^"']*\bentry\b[^"']*["']/i.test(html);
+  const isDedicatedEntry = /<div\b[^>]*class=["'][^"']*\bentry\b[^"']*["']/i.test(html) || /<div\b[^>]*id=["']eventInfoContainer["']/i.test(html);
   const metaDescription = html.match(/<meta\b[^>]*(?:name|property)=["'](?:description|og:description)["'][^>]*content=["']([^"']+)["'][^>]*>/i)?.[1]
     ?? html.match(/<meta\b[^>]*content=["']([^"']+)["'][^>]*(?:name|property)=["'](?:description|og:description)["'][^>]*>/i)?.[1]
     ?? "";
   return cleanText(
     `${structuredJobDescription ? "" : isDedicatedEntry ? "" : metaDescription} ${structuredJobDescription || preferredContent}`
+      .replace(/<!--|-->/g, " ")
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
       .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
       .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
@@ -157,6 +160,10 @@ export function resolveDirectApplicationUrl(html: string, pageUrl: string) {
       && !candidateHost.endsWith("cfplist.com")
       && /(?:submit|conference|organizer|website|details|https?:\/\/|www\.)/.test(label);
     if (isExternalCfpOrganizerLink) return [{ url, score: 4 }];
+    const isConferenceAlertsEventWebsite = sourceHost.endsWith("conferencealerts.com")
+      && !candidateHost.endsWith("conferencealerts.com")
+      && /(?:event|conference) website/.test(label);
+    if (isConferenceAlertsEventWebsite) return [{ url, score: 4 }];
     if (!/\b(apply|application|register|registration|submit)\b/.test(label)) return [];
     const score = /apply now|start application|submit application|application form|register now|register here/.test(label) ? 3 : 2;
     return [{ url, score }];
@@ -346,6 +353,8 @@ function normalizeExtractedFacts(value: unknown, title: string, detailText: stri
 async function summarizeDetailPage(title: string, type: OpportunityRow["type"], detailText: string) {
   const fallback = normalizeExtractedFacts(null, title, detailText);
   const jobSummary = `This listing is for ${cleanText(title)}. ${fallback.summary}`.slice(0, 700);
+  if (type === "job") return { ...fallback, summary: jobSummary };
+  if (type === "conference") return fallback;
   if (detailText.length < 180) return fallback;
   try {
     const response = await invokeLLM({
@@ -359,7 +368,7 @@ async function summarizeDetailPage(title: string, type: OpportunityRow["type"], 
     });
     const content = response.choices[0]?.message?.content;
     const extracted = normalizeExtractedFacts(JSON.parse(typeof content === "string" ? content : "{}"), title, detailText);
-    return type === "job" ? { ...extracted, summary: jobSummary } : extracted;
+    return extracted;
   } catch (error) {
     console.warn("[Enrichment] Structured summary unavailable; using deterministic detail summary", error);
     return fallback;
@@ -561,8 +570,9 @@ async function createDeadlineNotifications() {
   return created;
 }
 
-export async function runOpportunityEnrichment(sourceId?: number) {
+export async function runOpportunityEnrichment(sourceId?: number, options?: { rescore?: boolean }) {
   const enriched = await enrichPendingOpportunities(sourceId);
+  if (options?.rescore === false) return { attempted: enriched.attempted, enriched: enriched.enriched.length, scores: 0 };
   let scores = 0;
   for (const opportunity of enriched.enriched) scores += await scoreForAllProfiles(opportunity);
   return { attempted: enriched.attempted, enriched: enriched.enriched.length, scores };

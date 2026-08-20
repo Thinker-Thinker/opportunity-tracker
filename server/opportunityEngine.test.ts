@@ -153,6 +153,19 @@ describe("opportunity scoring utilities", () => {
     expect(resolveDirectApplicationUrl('<div class="entry"><a href="/Submit">Submit CFP</a></div>', "https://www.cfplist.com/CFP/49763")).toBeNull();
   });
 
+  it("scopes Conference Alerts enrichment to the event card and uses its external event website", () => {
+    const html = `
+      <div id="loginDivContainer">Log in Username Password Subscribe</div>
+      <div id="eventInfoContainer"><span id="eventNameHeader">Conference on Green Technology</span><span id="eventDate">19th to 21st August 2026</span><span>Chennai, India</span><a href="https://organizer.example.org/green-tech">event website</a><p>Check the event website for more details.</p></div>
+      <div id="footer">Newsletter and account information</div>`;
+    const text = extractVisiblePageText(html);
+    expect(text).toContain("Conference on Green Technology");
+    expect(text).toContain("Chennai, India");
+    expect(text).not.toContain("Username Password");
+    expect(text).not.toContain("-->");
+    expect(resolveDirectApplicationUrl(html, "https://conferencealerts.com/show-event?id=1")).toBe("https://organizer.example.org/green-tech");
+  });
+
   it("preserves safe source-page fallback behavior when detail content is access restricted", () => {
     expect(isAccessRestrictedPage(403, "<html><body>Access denied</body></html>")).toBe(true);
     expect(isAccessRestrictedPage(200, "<html><body>Please verify you are human to continue</body></html>")).toBe(true);
