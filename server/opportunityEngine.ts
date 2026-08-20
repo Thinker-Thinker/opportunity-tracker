@@ -21,6 +21,14 @@ type CollectedOpportunity = {
   requirements?: string[];
 };
 
+type EnrichmentFacts = {
+  summary: string;
+  eligibility: string;
+  requirements: string[];
+  awardValue: string;
+  deadlineAt: Date | null;
+};
+
 export const BUILT_IN_SOURCES: Array<Pick<SourceRow, "name" | "url" | "type" | "category">> = [
   { name: "Remote OK", url: "https://remoteok.com/api", type: "api", category: "job" },
   { name: "Conference Board — Conferences", url: "https://www.conference-board.org/rss/rss.cfm?type=conferences", type: "rss", category: "conference" },
@@ -36,14 +44,17 @@ export const BUILT_IN_SOURCES: Array<Pick<SourceRow, "name" | "url" | "type" | "
 
 const MAX_ITEMS_PER_SOURCE = 8;
 const MAX_SOURCES_PER_REFRESH = 4;
+const MAX_ENRICHMENTS_PER_REFRESH = 3;
+const DETAIL_PAGE_TIMEOUT_MS = 12_000;
+const DETAIL_PAGE_MAX_CHARS = 120_000;
 
 function cleanText(value: string | null | undefined) {
   const withoutTags = (value ?? "").replace(/<[^>]+>/g, " ");
   return withoutTags
     .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(Number.parseInt(code, 16)))
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number.parseInt(code, 10)))
-    .replace(/&(amp|quot|apos|lt|gt);/gi, (_, entity: string) => {
-      const entities: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
+    .replace(/&(amp|quot|apos|lt|gt|nbsp|ndash|mdash|rsquo|lsquo|hellip);/gi, (_, entity: string) => {
+      const entities: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", hellip: "…" };
       return entities[entity.toLowerCase()] ?? "";
     })
     .replace(/\s+/g, " ")
@@ -58,6 +69,112 @@ function readTag(block: string, tag: string) {
 function parseDate(value: string | null | undefined) {
   const parsed = value ? new Date(value) : null;
   return parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+}
+
+function selectPrimaryContentHtml(html: string) {
+  const cfpEntryStart = html.search(/<div\b[^>]*class=["'][^"']*\bentry\b[^"']*["'][^>]*>/i);
+  const cfpEntryAndBody = cfpEntryStart >= 0 ? html.slice(cfpEntryStart) : null;
+  const cfpSidebarStart = cfpEntryAndBody?.search(/<div\b[^>]*(?:id=["']sidebar["']|class=["'][^"']*sidebar-offcanvas[^"']*["'])/i) ?? -1;
+  const cfpEntry = cfpEntryAndBody ? cfpEntryAndBody.slice(0, cfpSidebarStart > 0 ? cfpSidebarStart : 60_000) : null;
+  return html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]
+    ?? html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1]
+    ?? html.match(/<div\b[^>]*class=["'][^"']*(?:entry-content|post-content|article-content|opportunity-content)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1]
+    ?? cfpEntry
+    ?? html;
+}
+
+function flattenJsonLd(value: unknown, nodes: Record<string, unknown>[] = []) {
+  if (Array.isArray(value)) {
+    value.forEach(item => flattenJsonLd(item, nodes));
+    return nodes;
+  }
+  if (!value || typeof value !== "object") return nodes;
+  const node = value as Record<string, unknown>;
+  nodes.push(node);
+  if (node["@graph"]) flattenJsonLd(node["@graph"], nodes);
+  return nodes;
+}
+
+function extractJobPostingDescription(html: string) {
+  const scripts = Array.from(html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi));
+  for (const script of scripts) {
+    try {
+      const nodes = flattenJsonLd(JSON.parse(script[1]));
+      const jobPosting = nodes.find(node => {
+        const type = node["@type"];
+        return typeof type === "string" ? type.toLowerCase() === "jobposting" : Array.isArray(type) && type.some(item => typeof item === "string" && item.toLowerCase() === "jobposting");
+      });
+      const description = jobPosting?.description;
+      if (typeof description === "string" && cleanText(description).length >= 80) return description;
+    } catch {
+      // Invalid or unrelated JSON-LD should not affect ordinary page-text extraction.
+    }
+  }
+  return "";
+}
+
+export function extractVisiblePageText(html: string) {
+  const preferredContent = selectPrimaryContentHtml(html);
+  const structuredJobDescription = extractJobPostingDescription(html);
+  const isDedicatedEntry = /<div\b[^>]*class=["'][^"']*\bentry\b[^"']*["']/i.test(html);
+  const metaDescription = html.match(/<meta\b[^>]*(?:name|property)=["'](?:description|og:description)["'][^>]*content=["']([^"']+)["'][^>]*>/i)?.[1]
+    ?? html.match(/<meta\b[^>]*content=["']([^"']+)["'][^>]*(?:name|property)=["'](?:description|og:description)["'][^>]*>/i)?.[1]
+    ?? "";
+  return cleanText(
+    `${structuredJobDescription ? "" : isDedicatedEntry ? "" : metaDescription} ${structuredJobDescription || preferredContent}`
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+      .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+  ).slice(0, DETAIL_PAGE_MAX_CHARS);
+}
+
+export function isAccessRestrictedPage(status: number, body: string) {
+  if ([401, 403, 429].includes(status)) return true;
+  const text = extractVisiblePageText(body).toLowerCase();
+  return /access denied|access restricted|captcha|verify you are human|security check|temporarily blocked|unusual traffic|just a moment/.test(text);
+}
+
+export function shouldAttemptEnrichment(status: OpportunityRow["enrichmentStatus"]) {
+  return status === "pending" || status === "failed";
+}
+
+export function resolveDirectApplicationUrl(html: string, pageUrl: string) {
+  const anchors = Array.from(selectPrimaryContentHtml(html).matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi));
+  const candidates = anchors.flatMap(match => {
+    const attributes = match[0];
+    const aria = attributes.match(/\b(?:aria-label|title)=["']([^"']+)["']/i)?.[1] ?? "";
+    const label = cleanText(`${match[2]} ${aria}`).toLowerCase();
+    if (/how to apply|application guide|application requirements|application process|learn more|read more/.test(label)) return [];
+    let url: string;
+    try { url = new URL(match[1], pageUrl).toString(); } catch { return []; }
+    if (!/^https?:\/\//i.test(url)) return [];
+    const sourceHost = new URL(pageUrl).hostname.toLowerCase();
+    const candidateHost = new URL(url).hostname.toLowerCase();
+    const candidatePath = new URL(url).pathname.toLowerCase();
+    if (sourceHost.endsWith("opportunitydesk.org") && candidatePath.startsWith("/odic/")) return [];
+    if (sourceHost.endsWith("cfplist.com") && candidateHost.endsWith("cfplist.com") && /\/(?:submit|pro(?:\/|$)|newsletter|popularcfps|locations|guidebook)(?:\/|$)/.test(candidatePath)) return [];
+    const isExternalCfpOrganizerLink = sourceHost.endsWith("cfplist.com")
+      && !candidateHost.endsWith("cfplist.com")
+      && /(?:submit|conference|organizer|website|details|https?:\/\/|www\.)/.test(label);
+    if (isExternalCfpOrganizerLink) return [{ url, score: 4 }];
+    if (!/\b(apply|application|register|registration|submit)\b/.test(label)) return [];
+    const score = /apply now|start application|submit application|application form|register now|register here/.test(label) ? 3 : 2;
+    return [{ url, score }];
+  });
+  return candidates.sort((left, right) => right.score - left.score)[0]?.url ?? null;
+}
+
+export function buildFallbackSummary(title: string, detailText: string) {
+  const visibleText = extractVisiblePageText(detailText);
+  const sentences = visibleText.match(/[^.!?]+[.!?]+/g) ?? [];
+  const factualSentences = sentences.filter(sentence => /\b(deadline|apply|application|eligible|eligibility|must|require(?:d|ments?)|qualification|seeks?\s+(?:an?|qualified|candidates|applicants|to\s+(?:hire|fill))|position|award|funded|stipend|tuition|register|submit|open to)\b/i.test(sentence));
+  const significantTitleWords = title.toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length > 4);
+  const openingMentionsOpportunity = significantTitleWords.some(word => sentences[0]?.toLowerCase().includes(word));
+  const selectedSentences = factualSentences.length
+    ? (factualSentences[0] === sentences[0] ? factualSentences : openingMentionsOpportunity ? [sentences[0], ...factualSentences] : factualSentences)
+    : sentences;
+  const summary = selectedSentences.slice(0, 2).join(" ").trim().slice(0, 700);
+  return summary || visibleText.slice(0, 700) || `Review the original detail page for the current information about ${title}.`;
 }
 
 function guessType(source: SourceRow, item: CollectedOpportunity) {
@@ -89,6 +206,7 @@ export function parseScholarshipRegionFeed(xml: string): CollectedOpportunity[] 
     const title = item.title.toLowerCase();
     const context = `${title} ${item.description ?? ""}`.toLowerCase();
     if (/\bguide\b|\bvisa\b|\branking\b|\btips?\b|\bbest universiti/.test(title)) return false;
+    if (/\b(?:\d+|[a-z]+)\s+(?:study abroad\s+)?scholarship opportunities\b|\btop\s+\d+\s+(?:scholarships|opportunities)\b|\bscholarships?\s+(?:currently\s+)?open\s*(?:now|this\s+(?:month|week))\b/.test(title)) return false;
     return /scholarship|fellowship|internship|grant|bursary|award|funded|funding|opportunit|student program|training program|exchange program/.test(context);
   });
 }
@@ -162,7 +280,7 @@ export function parseOpportunityDesk(html: string, baseUrl: string): CollectedOp
     let url: string;
     try { url = new URL(match[1], baseUrl).toString(); } catch { return []; }
     const pathname = new URL(url).pathname;
-    if (!/^\/\d{4}\/\d{2}\/\d{2}\/.+\/$/.test(pathname) || !title || title.length < 8 || seen.has(url)) return [];
+    if (!/^\/\d{4}\/\d{2}\/\d{2}\/.+\/$/.test(pathname) || !title || title.length < 8 || /^(home|about|contact|opportunities|scholarships)$/i.test(title) || /\b\d+\s+(?:study abroad )?scholarship opportunities\b|\btop\s+\d+\s+(?:scholarships|opportunities)\b/i.test(title) || seen.has(url)) return [];
     seen.add(url);
     return [{ title: title.slice(0, 500), url, description: "Discovered on Opportunity Desk.", organization: "Opportunity Desk" }];
   }).slice(0, MAX_ITEMS_PER_SOURCE);
@@ -191,6 +309,118 @@ async function collectFromSource(source: SourceRow) {
   } finally { clearTimeout(timeout); }
 }
 
+function factSentences(detailText: string, matcher: RegExp, limit = 3) {
+  return detailText
+    .split(/(?<=[.!?])\s+/)
+    .map(sentence => cleanText(sentence))
+    .filter(sentence => sentence.length > 18 && matcher.test(sentence))
+    .slice(0, limit);
+}
+
+export function extractStructuredPageFacts(detailText: string) {
+  const eligibility = factSentences(detailText, /\b(eligible|eligibility|applicants? (?:must|should|are)|open to|who can apply|permanent resident|citizen|undergraduate|graduate student|must be|must have|have (?:a|an) (?:graduate|undergraduate|bachelor|master)|residents? of|nationals? of)\b/i, 2).join(" ").slice(0, 1_500);
+  const requirements = Array.from(new Set(factSentences(detailText, /\b(required|requirements?|qualifications?|submit|application (?:must|should)|documents?|transcript|cv|resume|recommendation|statement|skills?|experience)\b/i, 8).map(sentence => sentence.slice(0, 220))));
+  const awardValue = factSentences(detailText, /(?:[$€£]\s?[\d,.]+|\b(?:fully funded|funded|stipend|award(?:ed)?|prize|tuition|grant)\b)/i, 2).join(" ").slice(0, 160);
+  const datePattern = "([A-Z][a-z]+\\s+\\d{1,2},?\\s+\\d{4}|\\d{1,2}\\s+[A-Z][a-z]+\\s+\\d{4})";
+  const deadlineMatch = detailText.match(new RegExp(`\\b(?:application\\s+)?(?:deadline|closing date|due date)(?:\\s+is|:|\\s+for)?\\s*(?:on\\s+)?${datePattern}`, "i"))
+    ?? detailText.match(new RegExp(`\\b(?:apply\\s+by|applications?\\s+close(?:s)?\\s+(?:on\\s+)?)${datePattern}`, "i"));
+  const deadlineAt = deadlineMatch?.[1] ? parseDate(deadlineMatch[1]) : null;
+  return { eligibility, requirements, awardValue, deadlineAt };
+}
+
+function normalizeExtractedFacts(value: unknown, title: string, detailText: string): EnrichmentFacts {
+  const candidate = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const cleanList = (input: unknown) => Array.isArray(input)
+    ? input.filter((item): item is string => typeof item === "string").map(item => cleanText(item).slice(0, 220)).filter(Boolean).slice(0, 12)
+    : [];
+  const deterministic = extractStructuredPageFacts(detailText);
+  return {
+    summary: typeof candidate.summary === "string" && cleanText(candidate.summary) ? cleanText(candidate.summary).slice(0, 700) : buildFallbackSummary(title, detailText),
+    eligibility: typeof candidate.eligibility === "string" && cleanText(candidate.eligibility) ? cleanText(candidate.eligibility).slice(0, 1_500) : deterministic.eligibility,
+    requirements: cleanList(candidate.requirements).length ? cleanList(candidate.requirements) : deterministic.requirements,
+    awardValue: typeof candidate.awardValue === "string" && cleanText(candidate.awardValue) ? cleanText(candidate.awardValue).slice(0, 160) : deterministic.awardValue,
+    deadlineAt: deterministic.deadlineAt,
+  };
+}
+
+async function summarizeDetailPage(title: string, type: OpportunityRow["type"], detailText: string) {
+  const fallback = normalizeExtractedFacts(null, title, detailText);
+  const jobSummary = `This listing is for ${cleanText(title)}. ${fallback.summary}`.slice(0, 700);
+  if (detailText.length < 180) return fallback;
+  try {
+    const response = await invokeLLM({
+      model: "gpt-5-mini",
+      messages: [
+        { role: "system", content: "Extract only factual opportunity details from the supplied public page text. Never infer missing facts. The summary must be concise, neutral, and at most 90 words. Use empty strings or arrays when the page does not state a fact." },
+        { role: "user", content: JSON.stringify({ title, type, detailText: detailText.slice(0, DETAIL_PAGE_MAX_CHARS) }) },
+      ],
+      response_format: { type: "json_schema", json_schema: { name: "opportunity_detail_facts", strict: true, schema: { type: "object", properties: { summary: { type: "string" }, eligibility: { type: "string" }, requirements: { type: "array", items: { type: "string" } }, awardValue: { type: "string" } }, required: ["summary", "eligibility", "requirements", "awardValue"], additionalProperties: false } } },
+      maxTokens: 650,
+    });
+    const content = response.choices[0]?.message?.content;
+    const extracted = normalizeExtractedFacts(JSON.parse(typeof content === "string" ? content : "{}"), title, detailText);
+    return type === "job" ? { ...extracted, summary: jobSummary } : extracted;
+  } catch (error) {
+    console.warn("[Enrichment] Structured summary unavailable; using deterministic detail summary", error);
+    return fallback;
+  }
+}
+
+async function enrichOpportunity(opportunity: OpportunityRow) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), DETAIL_PAGE_TIMEOUT_MS);
+  try {
+    const response = await fetch(opportunity.url, { headers: { "user-agent": "OpportunityAtlas/1.0 (+detail-enrichment)" }, signal: controller.signal });
+    const contentType = response.headers.get("content-type") ?? "";
+    const body = (await response.text()).slice(0, DETAIL_PAGE_MAX_CHARS);
+    if (isAccessRestrictedPage(response.status, body)) {
+      await db.update(opportunities).set({ enrichmentStatus: "access_restricted", destinationStatus: "access_restricted", enrichmentError: `Detail page restricted (${response.status})`, updatedAt: new Date() }).where(eq(opportunities.id, opportunity.id));
+      return null;
+    }
+    if (!response.ok || !contentType.includes("text/html")) throw new Error(`Detail page returned ${response.status || "an unsupported content type"}`);
+    const detailText = extractVisiblePageText(body);
+    if (detailText.length < 80) throw new Error("Detail page did not contain enough public text to enrich");
+    const directApplicationUrl = resolveDirectApplicationUrl(body, opportunity.url);
+    const applicationUrl = directApplicationUrl ?? (opportunity.applicationUrl && opportunity.applicationUrl !== opportunity.url ? opportunity.applicationUrl : null);
+    const facts = await summarizeDetailPage(opportunity.title, opportunity.type, detailText);
+    await db.update(opportunities).set({
+      description: facts.summary,
+      summary: facts.summary,
+      eligibility: facts.eligibility || opportunity.eligibility,
+      requirements: facts.requirements.length ? facts.requirements : opportunity.requirements,
+      awardValue: facts.awardValue || opportunity.awardValue,
+      deadlineAt: facts.deadlineAt ?? opportunity.deadlineAt,
+      applicationUrl,
+      enrichmentStatus: "enriched",
+      destinationStatus: applicationUrl ? "direct" : "source_page",
+      enrichedAt: new Date(),
+      enrichmentError: null,
+      updatedAt: new Date(),
+    }).where(eq(opportunities.id, opportunity.id));
+    return (await db.select().from(opportunities).where(eq(opportunities.id, opportunity.id)).limit(1))[0] ?? null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown detail-enrichment failure";
+    await db.update(opportunities).set({ enrichmentStatus: "failed", destinationStatus: "failed", enrichmentError: message.slice(0, 2_000), updatedAt: new Date() }).where(eq(opportunities.id, opportunity.id));
+    return null;
+  } finally { clearTimeout(timeout); }
+}
+
+async function enrichPendingOpportunities(sourceId?: number) {
+  const db = await getDb();
+  if (!db) return { enriched: [] as OpportunityRow[], attempted: 0 };
+  const conditions = [or(eq(opportunities.enrichmentStatus, "pending"), eq(opportunities.enrichmentStatus, "failed")), eq(opportunities.status, "active")];
+  if (sourceId) conditions.push(eq(opportunities.sourceId, sourceId));
+  const pending = await db.select().from(opportunities).where(and(...conditions)).orderBy(asc(opportunities.fetchedAt)).limit(MAX_ENRICHMENTS_PER_REFRESH);
+  const enriched: OpportunityRow[] = [];
+  for (const opportunity of pending) {
+    const result = await enrichOpportunity(opportunity);
+    if (result) enriched.push(result);
+  }
+  return { enriched, attempted: pending.length };
+}
+
 function sourceQuality(source: SourceRow, collected: CollectedOpportunity[]) {
   const distinct = new Set(collected.map(item => item.url)).size;
   const populated = collected.filter(item => item.title.length > 8 && item.url.startsWith("http")).length;
@@ -216,9 +446,9 @@ function keywordSet(values: string[]) {
   return new Set(values.flatMap(value => value.toLowerCase().split(/[^a-z0-9+#.-]+/)).filter(word => word.length > 1));
 }
 
-function fallbackSuitability(profile: ProfileRow, opportunity: OpportunityRow) {
+export function fallbackSuitability(profile: ProfileRow, opportunity: OpportunityRow) {
   const profileTerms = keywordSet([...(profile.skills ?? []), ...(profile.domains ?? []), profile.careerStage ?? "", profile.educationLevel ?? ""]);
-  const opportunityTerms = keywordSet([opportunity.title, opportunity.description ?? "", opportunity.eligibility ?? "", ...(opportunity.requirements ?? [])]);
+  const opportunityTerms = keywordSet([opportunity.title, opportunity.summary ?? "", opportunity.description ?? "", opportunity.eligibility ?? "", opportunity.awardValue ?? "", ...(opportunity.requirements ?? [])]);
   const matched = Array.from(profileTerms).filter(term => opportunityTerms.has(term));
   return { value: Math.min(94, 35 + matched.length * 10), matched };
 }
@@ -257,7 +487,7 @@ async function scoreOpportunity(profile: ProfileRow, opportunity: OpportunityRow
       model: "gpt-5-mini",
       messages: [
         { role: "system", content: "Evaluate career fit only from the supplied facts. Do not infer protected characteristics or facts not present. Use conservative, concise explanations." },
-        { role: "user", content: JSON.stringify({ profile: { skills: profile.skills ?? [], domains: profile.domains ?? [], careerStage: profile.careerStage, educationLevel: profile.educationLevel, languages: profile.languages ?? [], locations: profile.locations ?? [] }, opportunity: { title: opportunity.title, type: opportunity.type, description: opportunity.description, eligibility: opportunity.eligibility, requirements: opportunity.requirements ?? [], location: opportunity.location } }) },
+        { role: "user", content: JSON.stringify({ profile: { skills: profile.skills ?? [], domains: profile.domains ?? [], careerStage: profile.careerStage, educationLevel: profile.educationLevel, languages: profile.languages ?? [], locations: profile.locations ?? [] }, opportunity: { title: opportunity.title, type: opportunity.type, summary: opportunity.summary, description: opportunity.description, eligibility: opportunity.eligibility, requirements: opportunity.requirements ?? [], awardValue: opportunity.awardValue, deadlineAt: opportunity.deadlineAt, location: opportunity.location } }) },
       ],
       response_format: { type: "json_schema", json_schema: { name: "match_explanation", strict: true, schema: { type: "object", properties: { suitability: { type: "integer", minimum: 0, maximum: 100 }, matchedSignals: { type: "array", items: { type: "string" } }, missingRequirements: { type: "array", items: { type: "string" } }, explanation: { type: "string" } }, required: ["suitability", "matchedSignals", "missingRequirements", "explanation"], additionalProperties: false } } },
       maxTokens: 700,
@@ -280,7 +510,7 @@ async function upsertOpportunity(source: SourceRow, item: CollectedOpportunity) 
   if (!db) throw new Error("Database unavailable");
   const canonicalKey = createHash("sha256").update(`${source.id}|${item.url}|${item.title.toLowerCase()}`).digest("hex");
   const ownerId = source.isBuiltIn || source.reviewStatus === "approved" ? null : source.userId;
-  const values = { sourceId: source.id, ownerId, canonicalKey, title: item.title.slice(0, 500), type: guessType(source, item), organization: item.organization?.slice(0, 320) ?? null, location: item.location?.slice(0, 320) ?? null, url: item.url, applicationUrl: item.applicationUrl ?? null, description: item.description ?? null, requirements: item.requirements ?? [], deadlineAt: item.deadlineAt ?? null, eventAt: item.eventAt ?? null, postedAt: item.postedAt ?? null, fetchedAt: new Date(), lastSeenAt: new Date(), status: "active" as const };
+  const values = { sourceId: source.id, ownerId, canonicalKey, title: item.title.slice(0, 500), type: guessType(source, item), organization: item.organization?.slice(0, 320) ?? null, location: item.location?.slice(0, 320) ?? null, url: item.url, applicationUrl: item.applicationUrl ?? null, description: item.description ?? null, requirements: item.requirements ?? [], enrichmentStatus: "pending" as const, destinationStatus: "pending" as const, deadlineAt: item.deadlineAt ?? null, eventAt: item.eventAt ?? null, postedAt: item.postedAt ?? null, fetchedAt: new Date(), lastSeenAt: new Date(), status: "active" as const };
   await db.insert(opportunities).values(values).onDuplicateKeyUpdate({ set: { ...values, updatedAt: new Date() } });
   return (await db.select().from(opportunities).where(eq(opportunities.canonicalKey, canonicalKey)).limit(1))[0];
 }
@@ -331,12 +561,19 @@ async function createDeadlineNotifications() {
   return created;
 }
 
+export async function runOpportunityEnrichment(sourceId?: number) {
+  const enriched = await enrichPendingOpportunities(sourceId);
+  let scores = 0;
+  for (const opportunity of enriched.enriched) scores += await scoreForAllProfiles(opportunity);
+  return { attempted: enriched.attempted, enriched: enriched.enriched.length, scores };
+}
+
 export async function runSourceCollection(sourceId?: number) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   if (!sourceId) await ensureBuiltInSources();
   const activeSources = await db.select().from(sources).where(sourceId ? eq(sources.id, sourceId) : or(eq(sources.status, "active"), eq(sources.status, "error"))).orderBy(asc(sources.lastRunAt), asc(sources.updatedAt)).limit(sourceId ? 1 : MAX_SOURCES_PER_REFRESH);
-  const summary = { sources: activeSources.length, opportunities: 0, scores: 0, deadlineAlerts: 0, errors: [] as string[] };
+  const summary = { sources: activeSources.length, opportunities: 0, enrichments: 0, scores: 0, deadlineAlerts: 0, errors: [] as string[] };
   for (const source of activeSources) {
     try {
       const collected = await collectFromSource(source);
@@ -354,6 +591,9 @@ export async function runSourceCollection(sourceId?: number) {
       await db.update(sources).set({ lastRunAt: new Date(), lastError: message.slice(0, 2_000), status: "error", updatedAt: new Date() }).where(eq(sources.id, source.id));
     }
   }
+  const enrichment = await runOpportunityEnrichment(sourceId);
+  summary.enrichments = enrichment.attempted;
+  summary.scores += enrichment.scores;
   summary.deadlineAlerts = await createDeadlineNotifications();
   return summary;
 }

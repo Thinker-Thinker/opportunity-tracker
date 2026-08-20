@@ -44,3 +44,16 @@
 - [x] Add the actual screenshots and final task-link instructions to the support response package.
 - [x] Capture a faithful terminal-rendered image directly from the live scheduler-history command output.
 - [x] Re-check the finalized support package contains the screenshot attachments and task-share-link instructions.
+- [x] Add safe original-detail-page enrichment for all eligible opportunity types, with explicit access-control fallback behavior.
+- [x] Generate factual opportunity summaries and extract matching-ready eligibility, requirement, deadline, and benefit information from enriched content.
+- [x] Resolve and persist canonical external application or registration links while retaining the verified source page when no safe destination can be found.
+- [x] Re-score enriched opportunities using their summary and extracted detail-page content, and surface the enrichment and destination status in discovery.
+- [x] Restrict direct-destination extraction to opportunity-page content and remove navigation-level application links or non-opportunity source records.
+- [x] Update keyword and AI matching inputs to incorporate enriched summaries and add regression coverage.
+- [x] Surface direct-application, source-page fallback, access-restricted, and pending enrichment statuses in discovery.
+- [ ] Verify structured eligibility, preparation, deadline, and benefit extraction using representative detail pages and database assertions.
+- [x] Exclude CFPList directory navigation, subscription copy, and global submission pages from factual summaries and direct-destination resolution.
+- [x] Retry transient detail-page enrichment failures on later bounded refreshes while preserving access-restricted records as source-page fallbacks.
+- [x] Exclude Scholarship Region roundup articles so one feed item does not represent multiple separate opportunities.
+- [x] Prefer structured JobPosting detail content over RemoteOK navigation and related-job text when generating job summaries.
+- [ ] Expand structured-field verification across scholarship, conference, and job sources, distinguishing unavailable facts from extraction gaps.
