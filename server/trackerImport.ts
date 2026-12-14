@@ -4,10 +4,10 @@ import { applications, opportunities, sources } from "../drizzle/schema";
 import { getDb } from "./db";
 import type { TrackerImportRow } from "@shared/trackerImport";
 
-const IMPORT_SOURCE_NAME = "Imported tracker";
+const IMPORT_SOURCE_NAME = "My own entries";
 
 /** Each member gets one paused, private source that holds the rows they imported, so the crawler never touches it. */
-async function ensureImportSource(userId: number) {
+export async function ensurePersonalSource(userId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   const existing = (
@@ -18,7 +18,7 @@ async function ensureImportSource(userId: number) {
   return (await db.select().from(sources).where(and(eq(sources.userId, userId), eq(sources.name, IMPORT_SOURCE_NAME))).limit(1))[0]!;
 }
 
-function safeUrl(value: string | null) {
+export function safeUrl(value: string | null) {
   if (!value) return null;
   try {
     const url = new URL(value);
@@ -31,7 +31,7 @@ function safeUrl(value: string | null) {
 export async function importTrackerRows(userId: number, rows: TrackerImportRow[]) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
-  const source = await ensureImportSource(userId);
+  const source = await ensurePersonalSource(userId);
   let imported = 0;
   for (const row of rows) {
     const title = row.title.trim().slice(0, 500);

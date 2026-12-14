@@ -19,7 +19,7 @@ describe("tracker CSV import", () => {
     expect(result.rows).toHaveLength(3);
     expect(result.rows[0]).toMatchObject({ title: "Schneider Electric Nigeria Graduate Programme 2027", type: "job", stage: "shortlisted", deadline: "2026-12-17", url: "https://example.com/schneider" });
     expect(result.rows[0]?.notes).toContain("Next step / catch: Apply with CV, no fee");
-    expect(result.rows[1]).toMatchObject({ type: "scholarship", stage: "applied", deadline: "2027-01-17" });
+    expect(result.rows[1]).toMatchObject({ type: "phd", stage: "applied", deadline: "2027-01-17" });
     expect(result.rows[2]).toMatchObject({ type: "job", url: null, deadline: null, stage: "new" });
   });
 
@@ -32,8 +32,8 @@ describe("tracker CSV import", () => {
     expect(parseImportDate("Dec 5, 2026")).toBe("2026-12-05");
     expect(parseImportDate("31/02/2026")).toBeNull();
     expect(guessImportStage("Rejected")).toBe("rejected");
-    expect(guessImportStage("Interview scheduled")).toBe("under_review");
-    expect(guessImportType("PhD studentship")).toBe("scholarship");
+    expect(guessImportStage("Interview scheduled")).toBe("interview");
+    expect(guessImportType("PhD studentship")).toBe("phd");
     expect(guessImportType("Research grant")).toBe("grant");
   });
 });

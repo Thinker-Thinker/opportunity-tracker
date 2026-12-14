@@ -27,3 +27,8 @@ jobs:
             -H "Authorization: Bearer $CRON_SECRET" \
             -H "Content-Type: application/json" \
             "$APP_URL/api/scheduled/source-refresh"
+          # Replies from linked Gmail accounts, and the daily "steps for today" notice.
+          curl -fsS --max-time 300 -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            -H "Content-Type: application/json" \
+            "$APP_URL/api/scheduled/assistant-check"

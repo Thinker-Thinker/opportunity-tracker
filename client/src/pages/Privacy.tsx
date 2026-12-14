@@ -7,6 +7,7 @@ const sections: Array<{ title: string; body: string[] }> = [
       "Your Google account's name, email address and a stable account id, so you can sign in.",
       "What you add yourself: your profile and interests, CV text, documents in your vault, tracked applications, reminders, drafts and saved searches.",
       "Scores and explanations the site works out for you, and the time you last signed in.",
+      "If you link Gmail: a read-only key to your mailbox, stored encrypted. The site looks at sender, subject and a short snippet of recent mail, and keeps only those details for mail that matches one of your applications. It never sends, deletes or changes mail, and you can unlink it on the Today page at any time.",
     ],
   },
   {

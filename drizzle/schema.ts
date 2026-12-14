@@ -23,7 +23,7 @@ export const users = mysqlTable("users", {
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
 });
 
-export const opportunityTypes = ["scholarship", "grant", "seminar", "conference", "job"] as const;
+export const opportunityTypes = ["scholarship", "grant", "seminar", "conference", "job", "phd", "internship", "fellowship", "paper"] as const;
 export const sourceTypes = ["rss", "api", "ats", "web", "manual"] as const;
 export const applicationStages = [
   "new",
@@ -31,16 +31,20 @@ export const applicationStages = [
   "preparing",
   "applied",
   "under_review",
+  "interview",
   "won",
   "rejected",
 ] as const;
-export const documentTypes = ["CV", "transcript", "certificate", "essay"] as const;
+export const documentTypes = ["CV", "transcript", "certificate", "essay", "reference letter", "research proposal", "personal statement", "writing sample", "ID document", "other"] as const;
 export const draftTypes = [
   "cover letters",
   "motivation letters",
   "statements of purpose",
   "inquiry emails",
+  "follow-up emails",
+  "reply emails",
 ] as const;
+export const replyStatuses = ["none", "acknowledged", "request", "interview", "offer", "rejected", "other"] as const;
 export const inboxCheckFrequencies = ["daily", "weekly", "off"] as const;
 
 export const profiles = mysqlTable(
@@ -187,6 +191,15 @@ export const applications = mysqlTable(
     deadlineAt: timestamp("deadlineAt"),
     requiredDocuments: json("requiredDocuments").$type<string[]>(),
     notes: text("notes"),
+    /** Where the application is submitted: a portal link or an email address. */
+    portalUrl: text("portalUrl"),
+    contactEmail: varchar("contactEmail", { length: 320 }),
+    appliedAt: timestamp("appliedAt"),
+    replyStatus: mysqlEnum("replyStatus", replyStatuses).notNull().default("none"),
+    lastReplyAt: timestamp("lastReplyAt"),
+    lastReplySummary: varchar("lastReplySummary", { length: 500 }),
+    followUpCount: int("followUpCount").notNull().default(0),
+    lastFollowUpAt: timestamp("lastFollowUpAt"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   },
@@ -317,3 +330,80 @@ export const accessRequests = mysqlTable(
 
 export type Invite = typeof invites.$inferSelect;
 export type AccessRequest = typeof accessRequests.$inferSelect;
+
+/** Reusable answers to the questions applications keep asking ("Tell us about yourself", "Why this programme?"). */
+export const answerBank = mysqlTable(
+  "answerBank",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    question: varchar("question", { length: 500 }).notNull(),
+    answer: text("answer").notNull(),
+    tags: json("tags").$type<string[]>(),
+    timesUsed: int("timesUsed").notNull().default(0),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [index("answer_bank_user_index").on(table.userId)]
+);
+
+/** The questions one application asks, with the answer prepared for it. */
+export const applicationQuestions = mysqlTable(
+  "applicationQuestions",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    applicationId: int("applicationId").notNull(),
+    position: int("position").notNull().default(0),
+    question: varchar("question", { length: 1000 }).notNull(),
+    answer: text("answer"),
+    answerSource: mysqlEnum("answerSource", ["empty", "bank", "ai", "edited"]).notNull().default("empty"),
+    wordLimit: int("wordLimit"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [index("application_questions_app_index").on(table.applicationId), index("application_questions_user_index").on(table.userId)]
+);
+
+/** A member's Gmail link, used read-only to spot replies to their applications. */
+export const mailConnections = mysqlTable(
+  "mailConnections",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    provider: mysqlEnum("provider", ["gmail"]).notNull().default("gmail"),
+    email: varchar("email", { length: 320 }),
+    refreshTokenEnc: text("refreshTokenEnc").notNull(),
+    status: mysqlEnum("status", ["active", "error", "revoked"]).notNull().default("active"),
+    lastError: varchar("lastError", { length: 500 }),
+    lastSyncedAt: timestamp("lastSyncedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [uniqueIndex("mail_connections_user_unique").on(table.userId)]
+);
+
+/** Emails matched to an application. Only matched mail is stored, and only its headers and preview. */
+export const mailEvents = mysqlTable(
+  "mailEvents",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    applicationId: int("applicationId").notNull(),
+    messageId: varchar("messageId", { length: 128 }).notNull(),
+    threadId: varchar("threadId", { length: 128 }),
+    fromAddress: varchar("fromAddress", { length: 320 }),
+    subject: varchar("subject", { length: 500 }),
+    snippet: varchar("snippet", { length: 500 }),
+    classification: mysqlEnum("classification", replyStatuses).notNull().default("other"),
+    receivedAt: timestamp("receivedAt").notNull(),
+    seenAt: timestamp("seenAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [uniqueIndex("mail_events_user_message_unique").on(table.userId, table.messageId), index("mail_events_application_index").on(table.applicationId)]
+);
+
+export type AnswerBankEntry = typeof answerBank.$inferSelect;
+export type ApplicationQuestion = typeof applicationQuestions.$inferSelect;
+export type MailEvent = typeof mailEvents.$inferSelect;
+export type ReplyStatus = (typeof replyStatuses)[number];

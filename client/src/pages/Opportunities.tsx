@@ -40,6 +40,10 @@ const types = [
   "seminar",
   "conference",
   "job",
+  "phd",
+  "internship",
+  "fellowship",
+  "paper",
 ] as const;
 
 export default function Opportunities() {

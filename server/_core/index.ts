@@ -5,13 +5,14 @@ import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerStandaloneAuthRoutes } from "./standaloneAuth";
+import { registerGmailRoutes } from "../gmail";
 import { ipRateLimit } from "./rateLimit";
 import { ENV } from "./env";
 import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
-import { handleSourceRefresh } from "../scheduled";
+import { handleAssistantCheck, handleSourceRefresh } from "../scheduled";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -46,6 +47,8 @@ async function startServer() {
   app.use("/api/auth", ipRateLimit(60, 15 * 60_000));
   app.use("/api/trpc", ipRateLimit(600, 60_000));
   registerStandaloneAuthRoutes(app);
+  app.use("/api/integrations", ipRateLimit(30, 15 * 60_000));
+  registerGmailRoutes(app);
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
   // tRPC API
   app.use(
@@ -56,6 +59,7 @@ async function startServer() {
     })
   );
   app.post("/api/scheduled/source-refresh", handleSourceRefresh);
+  app.post("/api/scheduled/assistant-check", handleAssistantCheck);
   // development mode uses Vite, production mode uses static files
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);

@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 
-const opportunityTypes = ["scholarship", "grant", "seminar", "conference", "job"] as const;
+import { OPPORTUNITY_KINDS as opportunityTypes } from "@shared/kinds";
 const domains = ["Engineering", "Technology", "Research", "Business", "Health", "Arts & humanities", "Public policy", "Sustainability"];
 const splitValues = (value: string) => value.split(",").map(item => item.trim()).filter(Boolean);
 

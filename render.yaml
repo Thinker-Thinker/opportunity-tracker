@@ -21,6 +21,8 @@ services:
         value: "40"
       - key: JWT_SECRET
         generateValue: true
+      - key: MAIL_TOKEN_KEY
+        generateValue: true
       - key: CRON_SECRET
         generateValue: true
       - key: APP_URL

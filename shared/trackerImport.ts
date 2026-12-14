@@ -5,8 +5,8 @@
  * are matched by name, in any order.
  */
 
-export const IMPORT_TYPES = ["scholarship", "grant", "seminar", "conference", "job"] as const;
-export const IMPORT_STAGES = ["new", "shortlisted", "preparing", "applied", "under_review", "won", "rejected"] as const;
+export const IMPORT_TYPES = ["scholarship", "grant", "seminar", "conference", "job", "phd", "internship", "fellowship", "paper"] as const;
+export const IMPORT_STAGES = ["new", "shortlisted", "preparing", "applied", "under_review", "interview", "won", "rejected"] as const;
 export type ImportType = (typeof IMPORT_TYPES)[number];
 export type ImportStage = (typeof IMPORT_STAGES)[number];
 
@@ -71,9 +71,13 @@ export function guessImportType(value: string): ImportType {
   const text = value.toLowerCase();
   if (/conference|summit|congress|symposium/.test(text)) return "conference";
   if (/seminar|workshop|webinar|training|bootcamp/.test(text)) return "seminar";
+  if (/paper|journal|manuscript|abstract|call for papers|cfp/.test(text)) return "paper";
   if (/grant|funding|prize|award|competition|challenge|accelerator/.test(text) && !/scholar/.test(text)) return "grant";
-  if (/scholar|phd|ph\.d|master|msc|m\.sc|postgrad|fellowship|studentship|doctoral/.test(text)) return "scholarship";
-  if (/job|intern|nysc|graduate (?:programme|program|trainee)|role|position|career|engineer/.test(text)) return "job";
+  if (/fellowship/.test(text)) return "fellowship";
+  if (/phd|ph\.d|master|msc|m\.sc|postgrad|studentship|doctoral/.test(text)) return "phd";
+  if (/scholar/.test(text)) return "scholarship";
+  if (/intern|siwes/.test(text)) return "internship";
+  if (/job|nysc|graduate (?:programme|program|trainee)|role|position|career|engineer/.test(text)) return "job";
   return "job";
 }
 
@@ -82,7 +86,8 @@ export function guessImportStage(value: string): ImportStage {
   if (!text) return "new";
   if (/reject|unsuccessful|declined|not selected/.test(text)) return "rejected";
   if (/\bwon\b|accepted|offer|admitted|selected|awarded/.test(text)) return "won";
-  if (/review|interview|shortlisted by|assessment|waiting/.test(text)) return "under_review";
+  if (/interview/.test(text)) return "interview";
+  if (/review|shortlisted by|assessment|waiting/.test(text)) return "under_review";
   if (/applied|submitted|sent/.test(text)) return "applied";
   if (/prepar|in progress|drafting|writing|started/.test(text)) return "preparing";
   if (/shortlist|interested|to apply|plan|todo|to do|consider/.test(text)) return "shortlisted";

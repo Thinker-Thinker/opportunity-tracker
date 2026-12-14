@@ -5,6 +5,8 @@ import { sdk } from "./_core/sdk";
 import { runSourceCollection } from "./opportunityEngine";
 import { getDb, syncInboxCheckReminder } from "./db";
 import { profiles } from "../drizzle/schema";
+import { syncAllMail } from "./gmail";
+import { sendDailyDigests } from "./automation";
 
 export async function handleSourceRefresh(req: Request, res: Response) {
   const receivedAt = Date.now();
@@ -27,6 +29,21 @@ export async function handleSourceRefresh(req: Request, res: Response) {
     const message = error instanceof Error ? error.message : "Unknown scheduled collection error";
     console.error("[Source refresh] Scheduled callback failed", { message, elapsedMs: Date.now() - receivedAt });
     return res.status(500).json({ error: message, context: { url: req.originalUrl }, timestamp: new Date().toISOString() });
+  }
+}
+
+/** Checks members' linked Gmail for replies, then sends each member at most one "steps for today" notice a day. */
+export async function handleAssistantCheck(req: Request, res: Response) {
+  const caller = await authenticateCron(req);
+  if (!caller) return res.status(403).json({ error: "cron-only" });
+  try {
+    const mail = await syncAllMail();
+    const digests = await sendDailyDigests();
+    return res.json({ ok: true, mail, digests });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Assistant check failed";
+    console.error("[Assistant check] failed", message);
+    return res.status(500).json({ error: message });
   }
 }
 
