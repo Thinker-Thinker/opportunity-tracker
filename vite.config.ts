@@ -1,3 +1,4 @@
+import "dotenv/config";
 import { jsxLocPlugin } from "@builder.io/vite-plugin-jsx-loc";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -150,7 +151,28 @@ function vitePluginManusDebugCollector(): Plugin {
   };
 }
 
-const plugins = [react(), tailwindcss(), jsxLocPlugin(), vitePluginManusRuntime(), vitePluginManusDebugCollector()];
+// Manus-only tooling is loaded only when the site runs on Manus (VITE_AUTH_MODE unset or "manus").
+const runningOnManus = !process.env.VITE_AUTH_MODE || process.env.VITE_AUTH_MODE === "manus";
+
+// Drops the analytics tag when no analytics endpoint is configured, so standalone builds
+// don't request a literal "%VITE_ANALYTICS_ENDPOINT%/umami" path.
+function stripUnconfiguredAnalytics(): Plugin {
+  return {
+    name: "strip-unconfigured-analytics",
+    transformIndexHtml(html) {
+      if (process.env.VITE_ANALYTICS_ENDPOINT) return html;
+      return html.replace(/\s*<script[^>]*%VITE_ANALYTICS_ENDPOINT%[^>]*><\/script>/, "");
+    },
+  };
+}
+
+const plugins = [
+  react(),
+  tailwindcss(),
+  jsxLocPlugin(),
+  stripUnconfiguredAnalytics(),
+  ...(runningOnManus ? [vitePluginManusRuntime(), vitePluginManusDebugCollector()] : []),
+];
 
 export default defineConfig({
   plugins,
@@ -178,6 +200,7 @@ export default defineConfig({
       ".manusvm.computer",
       "localhost",
       "127.0.0.1",
+      ...(process.env.ALLOWED_DEV_HOSTS ?? "").split(",").filter(Boolean),
     ],
     fs: {
       strict: true,

@@ -1,4 +1,5 @@
 import type { CookieOptions, Request } from "express";
+import { isStandaloneAuth } from "./env";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
@@ -39,6 +40,11 @@ export function getSessionCookieOptions(
   //       ? hostname
   //       : undefined;
 
+  // Manus previews run inside an iframe, which needs SameSite=None. A standalone site is
+  // first-party, so Lax is safer and also works on plain-http localhost.
+  if (isStandaloneAuth()) {
+    return { httpOnly: true, path: "/", sameSite: "lax", secure: isSecureRequest(req) };
+  }
   return {
     httpOnly: true,
     path: "/",
