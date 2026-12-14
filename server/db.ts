@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, isNull, like, lte, notInArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
+import { mysqlConnectionConfig } from "./_core/dbConnection";
 import {
   applications,
   documents,
@@ -21,7 +22,7 @@ let _db: ReturnType<typeof drizzle> | null = null;
 export async function getDb() {
   if (!_db && process.env.DATABASE_URL) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _db = drizzle({ connection: mysqlConnectionConfig(process.env.DATABASE_URL) });
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
@@ -167,6 +168,25 @@ export async function getOpportunity(opportunityId: number) {
   const db = await getDb();
   if (!db) return undefined;
   return (await db.select().from(opportunities).where(eq(opportunities.id, opportunityId)).limit(1))[0];
+}
+
+/** An opportunity this member may see: shared catalogue items, or their own private ones. */
+export async function getVisibleOpportunity(userId: number, opportunityId: number) {
+  const db = await getDb();
+  if (!db) return undefined;
+  return (
+    await db
+      .select()
+      .from(opportunities)
+      .where(and(eq(opportunities.id, opportunityId), or(isNull(opportunities.ownerId), eq(opportunities.ownerId, userId))))
+      .limit(1)
+  )[0];
+}
+
+export async function getOwnApplication(userId: number, applicationId: number) {
+  const db = await getDb();
+  if (!db) return undefined;
+  return (await db.select().from(applications).where(and(eq(applications.id, applicationId), eq(applications.userId, userId))).limit(1))[0];
 }
 
 export async function listApplications(userId: number) {

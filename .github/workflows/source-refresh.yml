@@ -1,0 +1,29 @@
+name: Refresh opportunity sources
+
+# Calls the site's protected refresh endpoint on a schedule.
+# Needs two repository secrets: APP_URL (e.g. https://your-site.onrender.com) and CRON_SECRET (same value as on the server).
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Wake the site and run the refresh
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "APP_URL or CRON_SECRET is not set; skipping."
+            exit 0
+          fi
+          # Free hosts sleep when idle, so wake the site first.
+          curl -fsS --retry 5 --retry-delay 15 --retry-all-errors "$APP_URL/api/health"
+          curl -fsS --max-time 600 -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            -H "Content-Type: application/json" \
+            "$APP_URL/api/scheduled/source-refresh"

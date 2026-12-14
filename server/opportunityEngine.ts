@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, gte, like, lte, or } from "drizzle-orm";
-import { invokeLLM } from "./_core/llm";
+import { invokeLLM, isLlmConfigured } from "./_core/llm";
 import { safeFetch } from "./safeFetch";
 import { getDb } from "./db";
 import { applications, documents, matchScores, notifications, opportunities, profiles, sources } from "../drizzle/schema";
@@ -595,13 +595,27 @@ export function calculateCompositeScore(values: { suitability: number; urgency: 
   return Math.round((values.suitability * values.suitabilityWeight + values.urgency * values.urgencyWeight + values.efficiency * values.efficiencyWeight) / 100);
 }
 
+/**
+ * AI match scoring costs one model call per member per opportunity, which grows fast once
+ * many people sign up. Each refresh gets a budget (AI_SCORES_PER_REFRESH, default 40); past
+ * it, the deterministic keyword score is used. Set it to 0 to never use AI for scoring.
+ */
+let aiScoreBudget = 0;
+export function resetAiScoreBudget() {
+  const configured = Number.parseInt(process.env.AI_SCORES_PER_REFRESH ?? "", 10);
+  aiScoreBudget = Number.isFinite(configured) && configured >= 0 ? configured : 40;
+}
+resetAiScoreBudget();
+
 async function scoreOpportunity(profile: ProfileRow, opportunity: OpportunityRow, documentRows: (typeof documents.$inferSelect)[]) {
   const fallback = fallbackSuitability(profile, opportunity);
   let suitability = fallback.value;
   let matchedSignals = fallback.matched.slice(0, 8);
   let missingRequirements = (opportunity.requirements ?? []).slice(0, 8);
   let explanation = "A preliminary score based on the structured profile and the opportunity requirements.";
-  try {
+  const useAi = isLlmConfigured() && aiScoreBudget > 0;
+  if (useAi) aiScoreBudget -= 1;
+  if (useAi) try {
     const response = await invokeLLM({
       model: "gpt-5-mini",
       messages: [
@@ -637,7 +651,8 @@ async function upsertOpportunity(source: SourceRow, item: CollectedOpportunity) 
 async function scoreForAllProfiles(opportunity: OpportunityRow) {
   const db = await getDb();
   if (!db) return 0;
-  const allProfiles = opportunity.ownerId ? await db.select().from(profiles).where(eq(profiles.userId, opportunity.ownerId)).limit(1) : await db.select().from(profiles).limit(40);
+  // Every member gets a score (the original capped this at 40 profiles).
+  const allProfiles = opportunity.ownerId ? await db.select().from(profiles).where(eq(profiles.userId, opportunity.ownerId)).limit(1) : await db.select().from(profiles).limit(5_000);
   let scored = 0;
   for (const profile of allProfiles) {
     const vault = await db.select().from(documents).where(eq(documents.userId, profile.userId));
@@ -692,6 +707,7 @@ export async function runSourceCollection(sourceId?: number) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   if (!sourceId) await ensureBuiltInSources();
+  resetAiScoreBudget();
   const activeSources = await db.select().from(sources).where(sourceId ? eq(sources.id, sourceId) : or(eq(sources.status, "active"), eq(sources.status, "error"))).orderBy(asc(sources.lastRunAt), asc(sources.updatedAt)).limit(sourceId ? 1 : MAX_SOURCES_PER_REFRESH);
   const summary = { sources: activeSources.length, opportunities: 0, enrichments: 0, scores: 0, deadlineAlerts: 0, errors: [] as string[] };
   for (const source of activeSources) {

@@ -2,8 +2,9 @@ import { Button } from "@/components/ui/button";
 import { PageHeading, EmptyState, KindBadge, formatDate } from "@/components/WorkspacePrimitives";
 import { isRequirementReady } from "@/lib/documentUtils";
 import { trpc } from "@/lib/trpc";
-import { CalendarDays, CheckCircle2, ChevronRight, Circle, Clock3, FileCheck2, ListChecks, MessageCircle, Plus, StickyNote } from "lucide-react";
-import { useMemo } from "react";
+import { rowsFromTrackerCsv } from "@shared/trackerImport";
+import { CalendarDays, Upload, CheckCircle2, ChevronRight, Circle, Clock3, FileCheck2, ListChecks, MessageCircle, Plus, StickyNote } from "lucide-react";
+import { useMemo, useRef } from "react";
 import { toast } from "sonner";
 
 const columns = [{ key: "new", label: "New" }, { key: "shortlisted", label: "Shortlisted" }, { key: "preparing", label: "Preparing" }, { key: "applied", label: "Applied" }, { key: "under_review", label: "Under Review" }, { key: "won_rejected", label: "Won/Rejected" }] as const;
@@ -24,6 +25,18 @@ export default function Applications() {
   const utils = trpc.useUtils();
   const update = trpc.applications.save.useMutation({ onSuccess: () => { utils.applications.list.invalidate(); toast.success("Application updated."); } });
   const createReminder = trpc.reminders.create.useMutation({ onSuccess: () => { utils.reminders.list.invalidate(); toast.success("Follow-up reminder added."); } });
+  const importRows = trpc.applications.importRows.useMutation({ onSuccess: result => { utils.applications.list.invalidate(); toast.success(`Imported ${result.imported} rows from your tracker.`); }, onError: error => toast.error(error.message) });
+  const fileInput = useRef<HTMLInputElement>(null);
+  const handleImport = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 2_000_000) { toast.error("That file is too large. Export one sheet as CSV and try again."); return; }
+    const { rows: parsed, skipped, missingColumns } = rowsFromTrackerCsv(await file.text());
+    if (missingColumns.length) { toast.error(`The CSV needs these columns: ${missingColumns.join(", ")}.`); return; }
+    if (!parsed.length) { toast.error("No rows with an opportunity name were found."); return; }
+    if (skipped) toast.info(`${skipped} rows were skipped because they had no opportunity name or went past the limit.`);
+    importRows.mutate({ rows: parsed });
+    if (fileInput.current) fileInput.current.value = "";
+  };
   const rows = applications.data ?? [];
   const activeRows = rows.filter(({ application }) => !finalStages.includes(application.stage));
   const now = useMemo(() => new Date(), []);
@@ -55,7 +68,7 @@ export default function Applications() {
   };
 
   return <div className="container">
-    <PageHeading eyebrow="Application tracker" title="Move each application forward." description="Keep deadlines, required documents, and thoughtful next steps visible throughout the application journey." />
+    <PageHeading eyebrow="Application tracker" title="Move each application forward." description="Keep deadlines, required documents, and thoughtful next steps visible throughout the application journey." action={<div><input ref={fileInput} type="file" accept=".csv,text/csv" className="hidden" onChange={event => handleImport(event.target.files?.[0])} /><Button variant="outline" disabled={importRows.isPending} onClick={() => fileInput.current?.click()}><Upload className="mr-2 h-4 w-4" />{importRows.isPending ? "Importing..." : "Import tracker CSV"}</Button></div>} />
 
     <section className="mb-6 grid gap-3 md:grid-cols-3" aria-label="Application insights">
       <div className="soft-card p-4"><div className="flex items-center justify-between"><p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Active applications</p><FileCheck2 className="h-4 w-4 text-primary" /></div><p className="editorial-title mt-3 text-3xl">{activeRows.length}</p><p className="mt-1 text-xs text-muted-foreground">Across your current pipeline</p></div>

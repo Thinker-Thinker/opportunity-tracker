@@ -19,6 +19,8 @@ import {
   sourceTypes,
 } from "../drizzle/schema";
 import { z } from "zod";
+import { MAX_IMPORT_ROWS } from "@shared/trackerImport";
+import { importTrackerRows } from "./trackerImport";
 
 const profileInput = z.object({
   cvText: z.string().max(60_000).nullable().optional(),
@@ -165,6 +167,7 @@ export const appRouter = router({
       .mutation(async ({ ctx, input }) => {
         const source = await db.getSourceForUser(ctx.user.id, input.id);
         if (!source) throw new TRPCError({ code: "NOT_FOUND", message: "Source not found." });
+        if (source.url.startsWith("import://")) throw new TRPCError({ code: "BAD_REQUEST", message: "Imported rows aren't a website, so there's nothing to refresh." });
         return runSourceCollection(source.id);
       }),
     refreshCatalog: limitedProcedure("refreshCatalog", 3, 3600000).mutation(async () => {
@@ -186,10 +189,13 @@ export const appRouter = router({
           .optional()
       )
       .query(({ ctx, input }) => db.listOpportunityFeed(ctx.user.id, input ?? {})),
-    get: protectedProcedure.input(z.object({ id: z.number().int().positive() })).query(({ input }) => db.getOpportunity(input.id)),
+    get: protectedProcedure.input(z.object({ id: z.number().int().positive() })).query(({ ctx, input }) => db.getVisibleOpportunity(ctx.user.id, input.id)),
     feedback: protectedProcedure
       .input(z.object({ opportunityId: z.number().int().positive(), feedback: z.enum(["up", "down"]) }))
-      .mutation(({ ctx, input }) => db.setMatchFeedback(ctx.user.id, input.opportunityId, input.feedback)),
+      .mutation(async ({ ctx, input }) => {
+        if (!(await db.getVisibleOpportunity(ctx.user.id, input.opportunityId))) throw new TRPCError({ code: "NOT_FOUND", message: "Opportunity not found." });
+        return db.setMatchFeedback(ctx.user.id, input.opportunityId, input.feedback);
+      }),
   }),
   savedSearches: router({
     list: protectedProcedure.query(({ ctx }) => db.listSavedSearches(ctx.user.id)),
@@ -226,10 +232,30 @@ export const appRouter = router({
           notes: z.string().max(12_000).nullable().optional(),
         })
       )
-      .mutation(({ ctx, input }) => {
+      .mutation(async ({ ctx, input }) => {
         const { opportunityId, ...values } = input;
+        if (!(await db.getVisibleOpportunity(ctx.user.id, opportunityId))) throw new TRPCError({ code: "NOT_FOUND", message: "Opportunity not found." });
         return db.saveApplication(ctx.user.id, opportunityId, values);
       }),
+    importRows: limitedProcedure("applications.import", 10, 86_400_000)
+      .input(
+        z.object({
+          rows: z
+            .array(
+              z.object({
+                title: z.string().trim().min(1).max(500),
+                url: z.string().max(2000).nullable(),
+                type: z.enum(opportunityTypes),
+                stage: z.enum(applicationStages),
+                deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+                notes: z.string().max(12_000).nullable(),
+              })
+            )
+            .min(1)
+            .max(MAX_IMPORT_ROWS),
+        })
+      )
+      .mutation(({ ctx, input }) => importTrackerRows(ctx.user.id, input.rows)),
   }),
   notifications: router({
     list: protectedProcedure.query(({ ctx }) => db.listNotifications(ctx.user.id)),
@@ -238,7 +264,10 @@ export const appRouter = router({
     list: protectedProcedure.query(({ ctx }) => db.listReminders(ctx.user.id)),
     create: protectedProcedure
       .input(z.object({ applicationId: z.number().int().positive().nullable().optional(), type: z.enum(["deadline", "follow_up", "preparation", "inbox_check"]), title: z.string().min(2).max(300), dueAt: z.date() }))
-      .mutation(({ ctx, input }) => db.createReminder(ctx.user.id, { ...input, applicationId: input.applicationId ?? null })),
+      .mutation(async ({ ctx, input }) => {
+        if (input.applicationId && !(await db.getOwnApplication(ctx.user.id, input.applicationId))) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found." });
+        return db.createReminder(ctx.user.id, { ...input, applicationId: input.applicationId ?? null });
+      }),
     complete: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ ctx, input }) => db.completeReminder(ctx.user.id, input.id)),
   }),
   preparation: router({
@@ -305,7 +334,9 @@ export const appRouter = router({
       )
       .mutation(async ({ ctx, input }) => {
         const profile = await db.getProfile(ctx.user.id);
-        const opportunity = input.opportunityId ? await db.getOpportunity(input.opportunityId) : undefined;
+        const opportunity = input.opportunityId ? await db.getVisibleOpportunity(ctx.user.id, input.opportunityId) : undefined;
+        if (input.opportunityId && !opportunity) throw new TRPCError({ code: "NOT_FOUND", message: "Opportunity not found." });
+        if (input.applicationId && !(await db.getOwnApplication(ctx.user.id, input.applicationId))) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found." });
         if (!profile?.cvText && !input.brief) throw new TRPCError({ code: "BAD_REQUEST", message: "Add a profile or provide a brief before drafting." });
         const response = await invokeLLM({
           model: "gpt-5-mini",
