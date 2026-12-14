@@ -1,4 +1,6 @@
+import { timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
+import { ENV } from "./_core/env";
 import { sdk } from "./_core/sdk";
 import { runSourceCollection } from "./opportunityEngine";
 import { getDb, syncInboxCheckReminder } from "./db";
@@ -8,11 +10,12 @@ export async function handleSourceRefresh(req: Request, res: Response) {
   const receivedAt = Date.now();
   console.info("[Source refresh] Scheduled callback received", { method: req.method, path: req.originalUrl });
   try {
-    const user = await sdk.authenticateRequest(req);
-    if (!user.isCron || !user.taskUid) {
+    const caller = await authenticateCron(req);
+    if (!caller) {
       console.warn("[Source refresh] Rejected non-cron callback", { elapsedMs: Date.now() - receivedAt });
       return res.status(403).json({ error: "cron-only" });
     }
+    const user = { taskUid: caller };
     console.info("[Source refresh] Cron authentication accepted", { taskUid: user.taskUid, elapsedMs: Date.now() - receivedAt });
     const result = await runSourceCollection();
     const db = await getDb();
@@ -24,5 +27,30 @@ export async function handleSourceRefresh(req: Request, res: Response) {
     const message = error instanceof Error ? error.message : "Unknown scheduled collection error";
     console.error("[Source refresh] Scheduled callback failed", { message, elapsedMs: Date.now() - receivedAt });
     return res.status(500).json({ error: message, context: { url: req.originalUrl }, timestamp: new Date().toISOString() });
+  }
+}
+
+/** True when the header carries exactly the configured CRON_SECRET (constant-time compare). */
+export function hasValidCronSecret(authorization: string | undefined, secret = ENV.cronSecret) {
+  if (!secret || secret.length < 16 || typeof authorization !== "string") return false;
+  if (!authorization.startsWith("Bearer ")) return false;
+  const given = Buffer.from(authorization.slice(7));
+  const expected = Buffer.from(secret);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+/**
+ * Identifies the scheduler. Off Manus, any scheduler (GitHub Actions, Render cron, cron-job.org)
+ * sends "Authorization: Bearer $CRON_SECRET". On Manus, the platform's cron session is accepted.
+ * Returns a label for logs, or null when the caller is not the scheduler.
+ */
+async function authenticateCron(req: Request): Promise<string | null> {
+  if (hasValidCronSecret(req.headers.authorization)) return "cron-secret";
+  if (ENV.authMode !== "manus") return null;
+  try {
+    const user = await sdk.authenticateRequest(req);
+    return user.isCron && user.taskUid ? user.taskUid : null;
+  } catch {
+    return null;
   }
 }

@@ -1,11 +1,13 @@
 import { COOKIE_NAME } from "@shared/const";
+import { ENV } from "./_core/env";
 import { TRPCError } from "@trpc/server";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { invokeLLM } from "./_core/llm";
 import { systemRouter } from "./_core/systemRouter";
-import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
+import { adminProcedure, limitedProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { storagePut } from "./storage";
 import * as db from "./db";
+import * as access from "./access";
 import { ensureBuiltInSources, runSourceCollection } from "./opportunityEngine";
 import { inferSourceType, publicSourceUrlError } from "./sourceUtils";
 import { extractDocumentTextSafely } from "./documentText";
@@ -69,7 +71,7 @@ export const appRouter = router({
       if (input.inboxCheckFrequency) await db.syncInboxCheckReminder(ctx.user.id, input.inboxCheckFrequency);
       return profile;
     }),
-    parseCv: protectedProcedure
+    parseCv: limitedProcedure("parseCv", 20, 86400000)
       .input(z.object({ cvText: z.string().min(80).max(60_000) }))
       .mutation(async ({ ctx, input }) => {
         const response = await invokeLLM({
@@ -108,12 +110,36 @@ export const appRouter = router({
         return db.saveProfile(ctx.user.id, { cvText: input.cvText, ...parsed });
       }),
   }),
+  access: router({
+    /** Public: lets the landing page say whether sign-ups are open. */
+    status: publicProcedure.query(() => ({ registrationMode: ENV.registrationMode, authMode: ENV.authMode })),
+    list: adminProcedure.query(() => access.listAccess()),
+    invite: adminProcedure
+      .input(z.object({ email: z.string().email().max(320), note: z.string().max(200).optional() }))
+      .mutation(async ({ ctx, input }) => ({ email: await access.addInvite(input.email, ctx.user.id, input.note ?? null) })),
+    removeInvite: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input }) => {
+      await access.removeInvite(input.id);
+      return { ok: true };
+    }),
+    decide: adminProcedure
+      .input(z.object({ id: z.number().int().positive(), approve: z.boolean() }))
+      .mutation(async ({ ctx, input }) => {
+        await access.decideAccessRequest(input.id, input.approve, ctx.user.id);
+        return { ok: true };
+      }),
+    reviewSource: adminProcedure
+      .input(z.object({ id: z.number().int().positive(), approve: z.boolean() }))
+      .mutation(async ({ input }) => {
+        await access.reviewSource(input.id, input.approve);
+        return { ok: true };
+      }),
+  }),
   sources: router({
     list: protectedProcedure.query(async ({ ctx }) => {
       await ensureBuiltInSources();
       return db.listSources(ctx.user.id);
     }),
-    create: protectedProcedure
+    create: limitedProcedure("sourceCreate", 10, 86400000)
       .input(
         z.object({
           name: z.string().min(2).max(255),
@@ -134,14 +160,14 @@ export const appRouter = router({
         const refresh = await runSourceCollection(source.id);
         return { source, refresh };
       }),
-    run: protectedProcedure
+    run: limitedProcedure("sourceRun", 20, 3600000)
       .input(z.object({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
         const source = await db.getSourceForUser(ctx.user.id, input.id);
         if (!source) throw new TRPCError({ code: "NOT_FOUND", message: "Source not found." });
         return runSourceCollection(source.id);
       }),
-    refreshCatalog: protectedProcedure.mutation(async () => {
+    refreshCatalog: limitedProcedure("refreshCatalog", 3, 3600000).mutation(async () => {
       await ensureBuiltInSources();
       return runSourceCollection();
     }),
@@ -234,7 +260,7 @@ export const appRouter = router({
   }),
   documents: router({
     list: protectedProcedure.query(({ ctx }) => db.listDocuments(ctx.user.id)),
-    upload: protectedProcedure
+    upload: limitedProcedure("upload", 60, 86400000)
       .input(
         z.object({
           filename: z.string().min(1).max(500),
@@ -268,7 +294,7 @@ export const appRouter = router({
   }),
   drafts: router({
     list: protectedProcedure.query(({ ctx }) => db.listDrafts(ctx.user.id)),
-    generate: protectedProcedure
+    generate: limitedProcedure("draftGenerate", 30, 86400000)
       .input(
         z.object({
           type: z.enum(draftTypes),

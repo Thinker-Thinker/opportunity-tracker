@@ -43,8 +43,11 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       updateSet[field] = user[field] ?? null;
     }
   }
-  values.role = user.role ?? (user.openId === ENV.ownerOpenId ? "admin" : "user");
-  updateSet.role = values.role;
+  const isOwner = user.openId === ENV.ownerOpenId;
+  values.role = user.role ?? (isOwner ? "admin" : "user");
+  // Only overwrite an existing role when the caller states one (or for the configured owner),
+  // so a routine "last signed in" update never demotes an admin.
+  if (user.role !== undefined || isOwner) updateSet.role = values.role;
   await db.insert(users).values(values).onDuplicateKeyUpdate({ set: updateSet });
 }
 

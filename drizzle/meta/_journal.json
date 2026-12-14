@@ -64,6 +64,13 @@
       "when": 1787182552789,
       "tag": "0008_modern_dreadnoughts",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "5",
+      "when": 1797241784283,
+      "tag": "0009_invites_and_access_requests",
+      "breakpoints": true
     }
   ]
 }

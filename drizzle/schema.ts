@@ -286,3 +286,34 @@ export type OpportunityType = (typeof opportunityTypes)[number];
 export type ApplicationStage = (typeof applicationStages)[number];
 export type DocumentType = (typeof documentTypes)[number];
 export type DraftType = (typeof draftTypes)[number];
+
+/** People allowed to sign up while the site is invite-only (REGISTRATION_MODE=invite). */
+export const invites = mysqlTable(
+  "invites",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    email: varchar("email", { length: 320 }).notNull(),
+    invitedByUserId: int("invitedByUserId"),
+    note: varchar("note", { length: 200 }),
+    acceptedAt: timestamp("acceptedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [uniqueIndex("invites_email_unique").on(table.email)]
+);
+
+/** Google-verified people who tried to sign in while the site was invite-only. */
+export const accessRequests = mysqlTable(
+  "accessRequests",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    email: varchar("email", { length: 320 }).notNull(),
+    name: varchar("name", { length: 200 }),
+    status: mysqlEnum("status", ["pending", "approved", "declined"]).notNull().default("pending"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    decidedAt: timestamp("decidedAt"),
+  },
+  table => [uniqueIndex("access_requests_email_unique").on(table.email), index("access_requests_status_index").on(table.status)]
+);
+
+export type Invite = typeof invites.$inferSelect;
+export type AccessRequest = typeof accessRequests.$inferSelect;

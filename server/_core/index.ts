@@ -4,6 +4,8 @@ import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
+import { registerStandaloneAuthRoutes } from "./standaloneAuth";
+import { ENV } from "./env";
 import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
@@ -35,8 +37,12 @@ async function startServer() {
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  // Render, Fly and most hosts sit behind a proxy that terminates HTTPS.
+  app.set("trust proxy", 1);
   registerStorageProxy(app);
-  registerOAuthRoutes(app);
+  if (ENV.authMode === "manus") registerOAuthRoutes(app);
+  registerStandaloneAuthRoutes(app);
+  app.get("/api/health", (_req, res) => res.json({ ok: true }));
   // tRPC API
   app.use(
     "/api/trpc",

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, gte, like, lte, or } from "drizzle-orm";
 import { invokeLLM } from "./_core/llm";
+import { safeFetch } from "./safeFetch";
 import { getDb } from "./db";
 import { applications, documents, matchScores, notifications, opportunities, profiles, sources } from "../drizzle/schema";
 
@@ -40,6 +41,13 @@ export const BUILT_IN_SOURCES: Array<Pick<SourceRow, "name" | "url" | "type" | "
   { name: "International Conference Alerts", url: "https://internationalconferencealerts.com/", type: "web", category: "conference" },
   { name: "Conference Alerts — India", url: "https://conferencealerts.com/country-listing?country=India", type: "web", category: "conference" },
   { name: "CFP List", url: "https://www.cfplist.com/", type: "web", category: "conference" },
+  // Added for funded postgraduate study, African and Nigerian opportunities, and research jobs.
+  { name: "FindAPhD — open to non-EU students", url: "https://www.findaphd.com/phds/latest/non-eu-students/?01w0", type: "web", category: "scholarship" },
+  { name: "FindAPhD — Mechanical Engineering", url: "https://www.findaphd.com/phds/latest/mechanical-engineering/?30M7o2-1", type: "web", category: "scholarship" },
+  { name: "EURAXESS — research jobs", url: "https://euraxess.ec.europa.eu/jobs/search?f%5B0%5D=offer_type%3Ajob_offer", type: "web", category: "job" },
+  { name: "EURAXESS — funding offers", url: "https://euraxess.ec.europa.eu/jobs/search?f%5B0%5D=offer_type%3Afunding", type: "web", category: "grant" },
+  { name: "Opportunities for Africans — Scholarships", url: "https://www.opportunitiesforafricans.com/category/scholarships/", type: "web", category: "scholarship" },
+  { name: "Opportunities for Africans — Fellowships", url: "https://www.opportunitiesforafricans.com/category/fellowships/", type: "web", category: "scholarship" },
 ];
 
 const MAX_ITEMS_PER_SOURCE = 8;
@@ -209,7 +217,7 @@ async function resolveVerifiedApplicationUrl(html: string, pageUrl: string) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DETAIL_PAGE_TIMEOUT_MS);
   try {
-    const response = await fetch(organizerUrl, { headers: { "user-agent": "OpportunityAtlas/1.0 (+application-link-verification)" }, signal: controller.signal });
+    const response = await safeFetch(organizerUrl, { headers: { "user-agent": "OpportunityAtlas/1.0 (+application-link-verification)" }, signal: controller.signal });
     const contentType = response.headers.get("content-type") ?? "";
     const body = (await response.text()).slice(0, DETAIL_PAGE_MAX_CHARS);
     if (!response.ok || !contentType.includes("text/html") || isAccessRestrictedPage(response.status, body)) return null;
@@ -343,8 +351,61 @@ export function parseOpportunityDesk(html: string, baseUrl: string): CollectedOp
   }).slice(0, MAX_ITEMS_PER_SOURCE);
 }
 
+/**
+ * Collects listing links whose path matches `pathPattern`. Shared by site adapters whose
+ * listing pages mix navigation with one link per opportunity.
+ */
+function parseLinksByPath(
+  html: string,
+  baseUrl: string,
+  options: { pathPattern: RegExp; organization: string; minTitleLength?: number; rejectTitle?: RegExp; sameHostOnly?: boolean },
+): CollectedOpportunity[] {
+  const anchors = Array.from(html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi));
+  const baseHost = new URL(baseUrl).hostname.replace(/^www\./, "");
+  const seen = new Set<string>();
+  return anchors.flatMap(match => {
+    const title = cleanText(match[2]);
+    let parsed: URL;
+    try { parsed = new URL(match[1].replace(/&amp;/g, "&"), baseUrl); } catch { return []; }
+    if (!/^https?:$/.test(parsed.protocol)) return [];
+    if (options.sameHostOnly !== false && parsed.hostname.replace(/^www\./, "") !== baseHost) return [];
+    if (!options.pathPattern.test(parsed.pathname + parsed.search)) return [];
+    if (!title || title.length < (options.minTitleLength ?? 12)) return [];
+    if (/^(read more|learn more|view details|apply|more)$/i.test(title)) return [];
+    if (options.rejectTitle?.test(title)) return [];
+    parsed.hash = "";
+    const url = parsed.toString();
+    if (seen.has(url)) return [];
+    seen.add(url);
+    return [{ title: title.slice(0, 500), url, description: `Discovered on ${options.organization}.`, organization: options.organization }];
+  }).slice(0, MAX_ITEMS_PER_SOURCE);
+}
+
+/** FindAPhD listing pages link each project as /phds/project/{slug}/?p{id}. */
+export function parseFindAPhd(html: string, baseUrl: string) {
+  return parseLinksByPath(html, baseUrl, { pathPattern: /^\/phds\/project\/[^/]+\/\?p\d+/, organization: "FindAPhD" });
+}
+
+/** EURAXESS search results link each offer as /jobs/{numeric id}. */
+export function parseEuraxess(html: string, baseUrl: string) {
+  return parseLinksByPath(html, baseUrl, { pathPattern: /^\/jobs\/\d+\/?$/, organization: "EURAXESS" });
+}
+
+/** Opportunities for Africans posts live at a single top-level slug; skip archive and utility paths. */
+export function parseOpportunitiesForAfricans(html: string, baseUrl: string) {
+  return parseLinksByPath(html, baseUrl, {
+    pathPattern: /^\/(?!category\/|author\/|tag\/|page\/|about|contact|privacy|advertise|disclaimer|terms|wp-|feed)[a-z0-9-]{20,}\/?$/,
+    organization: "Opportunities for Africans",
+    minTitleLength: 20,
+    rejectTitle: /\b\d+\s+(?:scholarships|opportunities|fellowships)\b/i,
+  });
+}
+
 function parseSourcePage(source: SourceRow, html: string): CollectedOpportunity[] {
   const host = new URL(source.url).hostname.toLowerCase();
+  if (host.endsWith("findaphd.com")) return parseFindAPhd(html, source.url);
+  if (host.endsWith("euraxess.ec.europa.eu")) return parseEuraxess(html, source.url);
+  if (host.endsWith("opportunitiesforafricans.com")) return parseOpportunitiesForAfricans(html, source.url);
   if (host.endsWith("scholarshipamerica.org")) return parseScholarshipAmerica(html, source.url);
   if (host.endsWith("opportunitydesk.org")) return parseOpportunityDesk(html, source.url);
   return parseWebPage(html, source.url);
@@ -354,7 +415,7 @@ async function collectFromSource(source: SourceRow) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
-    const response = await fetch(source.url, { headers: { "user-agent": "OpportunityAtlas/1.0 (+source-monitor)" }, signal: controller.signal });
+    const response = await safeFetch(source.url, { headers: { "user-agent": "OpportunityAtlas/1.0 (+source-monitor)" }, signal: controller.signal });
     if (!response.ok) throw new Error(`Source returned ${response.status}`);
     const contentType = response.headers.get("content-type") ?? "";
     const body = await response.text();
@@ -431,7 +492,7 @@ async function enrichOpportunity(opportunity: OpportunityRow) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DETAIL_PAGE_TIMEOUT_MS);
   try {
-    const response = await fetch(opportunity.url, { headers: { "user-agent": "OpportunityAtlas/1.0 (+detail-enrichment)" }, signal: controller.signal });
+    const response = await safeFetch(opportunity.url, { headers: { "user-agent": "OpportunityAtlas/1.0 (+detail-enrichment)" }, signal: controller.signal });
     const contentType = response.headers.get("content-type") ?? "";
     const body = (await response.text()).slice(0, DETAIL_PAGE_MAX_CHARS);
     if (isAccessRestrictedPage(response.status, body)) {
@@ -641,9 +702,10 @@ export async function runSourceCollection(sourceId?: number) {
         if (opportunity) { summary.opportunities += 1; summary.scores += await scoreForAllProfiles(opportunity); }
       }
       const qualityScore = sourceQuality(source, collected);
-      const promote = source.shareRequested && qualityScore >= 60 && collected.length >= 3;
-      await db.update(sources).set({ lastRunAt: new Date(), lastError: null, status: "active", qualityScore, isPublic: promote || source.isPublic, reviewStatus: promote ? "approved" : source.reviewStatus, approvedAt: promote ? new Date() : source.approvedAt, updatedAt: new Date() }).where(eq(sources.id, source.id));
-      if (promote) await db.update(opportunities).set({ ownerId: null, updatedAt: new Date() }).where(eq(opportunities.sourceId, source.id));
+      // A shared community source that looks healthy waits for an admin's approval before
+      // everyone sees it (auto-publishing would let any member push content to all members).
+      const readyForReview = source.shareRequested && !source.isPublic && source.reviewStatus !== "rejected" && qualityScore >= 60 && collected.length >= 3;
+      await db.update(sources).set({ lastRunAt: new Date(), lastError: null, status: "active", qualityScore, isPublic: source.isPublic, reviewStatus: readyForReview ? "pending_review" : source.reviewStatus, approvedAt: source.approvedAt, updatedAt: new Date() }).where(eq(sources.id, source.id));
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown collection error";
       summary.errors.push(`${source.name}: ${message}`);

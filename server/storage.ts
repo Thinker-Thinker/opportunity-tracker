@@ -1,8 +1,25 @@
-// Preconfigured storage helpers for Manus WebDev templates
-// Uploads via Forge Server presigned URL to S3 (PUT direct).
-// Downloads return /manus-storage/{key} paths served via 307 redirect.
+// File storage for the document vault.
+// - With S3_* set: any S3-compatible bucket (Cloudflare R2, Backblaze B2, AWS S3).
+// - Otherwise: the original Manus Forge presigned-URL storage.
+// Either way, download URLs are /manus-storage/{key}, served by storageProxy.ts, so
+// records saved on Manus keep working after a move (copy the files across first).
 
-import { ENV } from "./_core/env";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { ENV, hasS3Storage } from "./_core/env";
+
+let s3Client: S3Client | null = null;
+function getS3() {
+  if (!s3Client) {
+    s3Client = new S3Client({
+      region: ENV.s3Region,
+      ...(ENV.s3Endpoint ? { endpoint: ENV.s3Endpoint } : {}),
+      forcePathStyle: Boolean(ENV.s3Endpoint),
+      credentials: { accessKeyId: ENV.s3AccessKeyId, secretAccessKey: ENV.s3SecretAccessKey },
+    });
+  }
+  return s3Client;
+}
 
 function getForgeConfig() {
   const forgeUrl = ENV.forgeApiUrl;
@@ -10,7 +27,7 @@ function getForgeConfig() {
 
   if (!forgeUrl || !forgeKey) {
     throw new Error(
-      "Storage config missing: set BUILT_IN_FORGE_API_URL and BUILT_IN_FORGE_API_KEY",
+      "File storage is not configured: set the S3_* variables (or BUILT_IN_FORGE_API_URL and BUILT_IN_FORGE_API_KEY on Manus)",
     );
   }
 
@@ -33,8 +50,15 @@ export async function storagePut(
   data: Buffer | Uint8Array | string,
   contentType = "application/octet-stream",
 ): Promise<{ key: string; url: string }> {
-  const { forgeUrl, forgeKey } = getForgeConfig();
   const key = appendHashSuffix(normalizeKey(relKey));
+
+  if (hasS3Storage()) {
+    const body = typeof data === "string" ? Buffer.from(data) : data;
+    await getS3().send(new PutObjectCommand({ Bucket: ENV.s3Bucket, Key: key, Body: body, ContentType: contentType }));
+    return { key, url: `/manus-storage/${key}` };
+  }
+
+  const { forgeUrl, forgeKey } = getForgeConfig();
 
   // 1. Get presigned PUT URL from Forge
   const presignUrl = new URL("v1/storage/presign/put", forgeUrl + "/");
@@ -76,10 +100,15 @@ export async function storageGet(relKey: string): Promise<{ key: string; url: st
   return { key, url: `/manus-storage/${key}` };
 }
 
+/** A short-lived URL to download the stored file directly. */
 export async function storageGetSignedUrl(relKey: string): Promise<string> {
-  const { forgeUrl, forgeKey } = getForgeConfig();
   const key = normalizeKey(relKey);
 
+  if (hasS3Storage()) {
+    return getSignedUrl(getS3(), new GetObjectCommand({ Bucket: ENV.s3Bucket, Key: key }), { expiresIn: 300 });
+  }
+
+  const { forgeUrl, forgeKey } = getForgeConfig();
   const getUrl = new URL("v1/storage/presign/get", forgeUrl + "/");
   getUrl.searchParams.set("path", key);
 
