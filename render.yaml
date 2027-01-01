@@ -1,0 +1,53 @@
+# Render Blueprint: one free web service. Secrets marked sync:false are typed into Render's dashboard.
+services:
+  - type: web
+    name: opportunity-tracker
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm build && pnpm db:migrate
+    startCommand: pnpm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: AUTH_MODE
+        value: google
+      - key: VITE_AUTH_MODE
+        value: google
+      - key: REGISTRATION_MODE
+        value: invite
+      - key: AI_SCORES_PER_REFRESH
+        value: "40"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MAIL_TOKEN_KEY
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: APP_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
+      - key: ALLOWED_EMAILS
+        sync: false
+      - key: LLM_API_URL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false

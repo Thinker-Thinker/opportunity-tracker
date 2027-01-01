@@ -1,5 +1,5 @@
 export type OpportunityFilterInput = {
-  type?: "scholarship" | "grant" | "seminar" | "conference" | "job";
+  type?: import("@shared/kinds").OpportunityKind;
   minScore?: number;
   deadlineBefore?: Date;
   mode?: "tailored" | "open";

@@ -1,4 +1,4 @@
-import { ENV } from "./env";
+import { ENV, hasCustomLlm } from "./env";
 
 export type Role = "system" | "user" | "assistant" | "tool" | "function";
 
@@ -212,14 +212,26 @@ const normalizeToolChoice = (
   return toolChoice;
 };
 
-const resolveApiUrl = () =>
-  ENV.forgeApiUrl && ENV.forgeApiUrl.trim().length > 0
+// LLM_API_URL is an OpenAI-compatible base URL that already includes its version segment, e.g.
+//   https://generativelanguage.googleapis.com/v1beta/openai   (Gemini)
+//   https://api.openai.com/v1                                 (OpenAI)
+//   https://api.groq.com/openai/v1                            (Groq)
+// Without it, the original Manus Forge endpoint is used.
+const resolveApiUrl = () => {
+  if (hasCustomLlm()) return `${ENV.llmApiUrl}/chat/completions`;
+  return ENV.forgeApiUrl && ENV.forgeApiUrl.trim().length > 0
     ? `${ENV.forgeApiUrl.replace(/\/$/, "")}/v1/chat/completions`
     : "https://forge.manus.im/v1/chat/completions";
+};
+
+const resolveApiKey = () => (hasCustomLlm() ? ENV.llmApiKey : ENV.forgeApiKey);
+
+/** True when some AI provider is configured; AI features degrade gracefully otherwise. */
+export const isLlmConfigured = () => Boolean(resolveApiKey());
 
 const assertApiKey = () => {
-  if (!ENV.forgeApiKey) {
-    throw new Error("OPENAI_API_KEY is not configured");
+  if (!resolveApiKey()) {
+    throw new Error("No AI provider is configured: set LLM_API_URL and LLM_API_KEY");
   }
 };
 
@@ -362,8 +374,10 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     messages: messages.map(normalizeMessage),
   };
 
-  if (model) {
-    payload.model = model;
+  // A configured LLM_MODEL wins over the Forge model names hard-coded at call sites.
+  const resolvedModel = hasCustomLlm() ? ENV.llmModel || model : model;
+  if (resolvedModel) {
+    payload.model = resolvedModel;
   }
 
   if (tools && tools.length > 0) {
@@ -383,10 +397,11 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     payload.max_tokens = resolvedMaxTokens;
   }
 
-  if (thinking) {
+  // Provider-specific extras understood by Forge; strict OpenAI-compatible APIs reject them.
+  if (thinking && !hasCustomLlm()) {
     payload.thinking = thinking;
   }
-  if (reasoning) {
+  if (reasoning && !hasCustomLlm()) {
     payload.reasoning = reasoning;
   }
 
@@ -405,7 +420,7 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      authorization: `Bearer ${ENV.forgeApiKey}`,
+      authorization: `Bearer ${resolveApiKey()}`,
     },
     body: JSON.stringify(payload),
   });
@@ -435,12 +450,14 @@ export type ModelsResponse = {
 export async function listLLMModels(): Promise<ModelsResponse> {
   assertApiKey();
 
-  const url = ENV.forgeApiUrl && ENV.forgeApiUrl.trim().length > 0
-    ? `${ENV.forgeApiUrl.replace(/\/$/, "")}/v1/models`
-    : "https://forge.manus.im/v1/models";
+  const url = hasCustomLlm()
+    ? `${ENV.llmApiUrl}/models`
+    : ENV.forgeApiUrl && ENV.forgeApiUrl.trim().length > 0
+      ? `${ENV.forgeApiUrl.replace(/\/$/, "")}/v1/models`
+      : "https://forge.manus.im/v1/models";
 
   const response = await fetchWithBackoff(url, {
-    headers: { authorization: `Bearer ${ENV.forgeApiKey}` },
+    headers: { authorization: `Bearer ${resolveApiKey()}` },
   });
 
   if (!response.ok) {

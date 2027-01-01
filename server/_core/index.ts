@@ -4,11 +4,15 @@ import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
+import { registerStandaloneAuthRoutes } from "./standaloneAuth";
+import { registerGmailRoutes } from "../gmail";
+import { ipRateLimit } from "./rateLimit";
+import { ENV } from "./env";
 import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
-import { handleSourceRefresh } from "../scheduled";
+import { handleAssistantCheck, handleSourceRefresh } from "../scheduled";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -35,8 +39,17 @@ async function startServer() {
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  // Render, Fly and most hosts sit behind a proxy that terminates HTTPS.
+  app.set("trust proxy", 1);
   registerStorageProxy(app);
-  registerOAuthRoutes(app);
+  if (ENV.authMode === "manus") registerOAuthRoutes(app);
+  // Coarse per-IP limits; tighter per-user limits live on individual procedures.
+  app.use("/api/auth", ipRateLimit(60, 15 * 60_000));
+  app.use("/api/trpc", ipRateLimit(600, 60_000));
+  registerStandaloneAuthRoutes(app);
+  app.use("/api/integrations", ipRateLimit(30, 15 * 60_000));
+  registerGmailRoutes(app);
+  app.get("/api/health", (_req, res) => res.json({ ok: true }));
   // tRPC API
   app.use(
     "/api/trpc",
@@ -46,6 +59,7 @@ async function startServer() {
     })
   );
   app.post("/api/scheduled/source-refresh", handleSourceRefresh);
+  app.post("/api/scheduled/assistant-check", handleAssistantCheck);
   // development mode uses Vite, production mode uses static files
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);

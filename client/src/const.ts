@@ -13,6 +13,17 @@ export { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
 // with "invalid oauth state". It returns void by design, so there is no URL to
 // stash across renders.
 export const startLogin = () => {
+  // Standalone hosting: the server owns the whole sign-in flow.
+  const authMode = import.meta.env.VITE_AUTH_MODE;
+  if (authMode === "google") {
+    window.location.href = "/api/auth/google/start";
+    return;
+  }
+  if (authMode === "dev") {
+    window.location.href = "/api/auth/dev-login";
+    return;
+  }
+
   const oauthPortalUrl = import.meta.env.VITE_OAUTH_PORTAL_URL;
   const appId = import.meta.env.VITE_APP_ID;
   const redirectUri = `${window.location.origin}/api/oauth/callback`;
