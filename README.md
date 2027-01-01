@@ -2,7 +2,7 @@
 
 A personal opportunity tracker and application assistant for scholarships, grants, PhDs, jobs, internships, fellowships, conferences and paper submissions. It collects openings from public sources, scores each one against your profile, and keeps your applications, documents, drafts and reminders in one place.
 
-It started as a Manus project. This version runs on its own, on free tiers, and is built to start with a small invited group and open to the public later.
+It runs on its own, on free tiers, and is built to start with a small invited group and open to the public later.
 
 ## What's in it
 
